@@ -173,8 +173,20 @@ impl Room {
         }
     }
 
+    /// Give up the seats of players who have been gone too long.
+    fn expire(&mut self, now: Ms) {
+        while let Some(at) = self
+            .players
+            .iter()
+            .position(|p| p.dropped.is_some_and(|since| now >= since + KEEP_SEAT))
+        {
+            self.remove(now, at);
+        }
+    }
+
     /// Take a seat, or take back the one this token holds. `token` is for a new player.
     pub fn join(&mut self, now: Ms, conn: Conn, hello: Hello, token: String) -> Result<(), Why> {
+        self.expire(now);
         let known = self
             .players
             .iter()
@@ -342,8 +354,9 @@ impl Room {
                 }
             }
             Say::Loaded { load } => {
+                let load = load.min(self.load).max(player.loaded);
                 self.changed |= player.loaded != load;
-                player.loaded = load.min(self.load);
+                player.loaded = load;
             }
             Say::Start { .. } => {
                 if self.may_lead(at) {
@@ -425,13 +438,7 @@ impl Room {
 
     /// Whatever time alone brings. Called about thirty times a second.
     pub fn beat(&mut self, now: Ms) {
-        while let Some(at) = self
-            .players
-            .iter()
-            .position(|p| p.dropped.is_some_and(|since| now >= since + KEEP_SEAT))
-        {
-            self.remove(now, at);
-        }
+        self.expire(now);
         let anyone = self
             .players
             .iter()
@@ -473,10 +480,13 @@ impl Room {
         self.tell(now);
     }
 
-    /// No new races: once this one is over, so is the room.
+    /// No new races, not even one that is loading: once this one is over, so is the room.
     pub fn close(&mut self) {
         self.changed |= !self.closing;
         self.closing = true;
+        if matches!(self.phase, Phase::Loading { .. }) {
+            self.phase = Phase::Lobby;
+        }
     }
 
     /// Whether the room is done, and what to tell anyone still in it.
@@ -591,7 +601,11 @@ impl Room {
         else {
             return;
         };
-        if race.last_lap.is_none() && progress.lap.saturating_add(1) >= race.setup.laps {
+        let ridden = FASTEST_LAP * u64::from(race.setup.laps.saturating_sub(1));
+        if race.last_lap.is_none()
+            && now >= race.start + ridden
+            && progress.lap.saturating_add(1) >= race.setup.laps
+        {
             race.last_lap = Some(tick(now + LAST_LAP_NOTICE));
             self.changed = true;
         }
