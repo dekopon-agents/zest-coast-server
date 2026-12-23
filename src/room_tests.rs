@@ -628,10 +628,13 @@ fn a_restart_lets_a_race_finish_and_starts_no_more() {
     t.finish(1, tick(t.now));
     t.finish(2, tick(t.now));
     t.wait(33);
+    // Long enough to see how it went.
     assert_eq!(
         (t.view()["race"]["over"].as_bool(), t.room.over(t.now)),
-        (Some(true), Some(Why::Restart))
+        (Some(true), None)
     );
+    t.wait(AGAIN);
+    assert_eq!(t.room.over(t.now), Some(Why::Restart));
 
     // Nor does it wait for a race that everybody has left.
     let mut t = Table::race(2);

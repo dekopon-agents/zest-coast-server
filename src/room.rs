@@ -515,7 +515,7 @@ impl Room {
             || (!running && now >= self.stirred + QUIET)
         {
             Some(Why::Idle)
-        } else if self.closing && !running {
+        } else if self.closing && !running && self.again.is_none_or(|again| now >= again) {
             Some(Why::Restart)
         } else {
             None
