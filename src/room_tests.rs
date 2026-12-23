@@ -611,6 +611,15 @@ fn a_restart_lets_a_race_finish_and_starts_no_more() {
         (Some(true), Some(Why::Restart))
     );
 
+    // Nor does it wait for a race that everybody has left.
+    let mut t = Table::race(2);
+    t.room.close();
+    for conn in 1..=2 {
+        t.room.dropped(t.now, conn);
+    }
+    t.wait(EMPTY_AT_THE_END + 100);
+    assert!(t.room.over(t.now).is_some());
+
     let mut t = Table::with(2);
     t.room.close();
     t.start(1);

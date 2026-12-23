@@ -29,6 +29,8 @@ const LONGEST_RACE: Ms = 15 * 60_000;
 /// No course can be lapped in less. Keeps a made-up finish from ending everyone's race.
 const FASTEST_LAP: Ms = 10_000;
 pub const EMPTY: Ms = 60_000;
+/// The same once the server is stopping, when nobody gains by the wait.
+pub const EMPTY_AT_THE_END: Ms = 5_000;
 pub const QUIET: Ms = 30 * 60_000;
 /// How far ahead of the room a browser's clock may run before its word is refused.
 const AHEAD: Ms = 500;
@@ -480,7 +482,12 @@ impl Room {
     /// Whether the room is done, and what to tell anyone still in it.
     pub fn over(&self, now: Ms) -> Option<Why> {
         let running = self.phase == Phase::Race;
-        if self.empty.is_some_and(|since| now >= since + EMPTY)
+        let wait = if self.closing {
+            EMPTY_AT_THE_END
+        } else {
+            EMPTY
+        };
+        if self.empty.is_some_and(|since| now >= since + wait)
             || (!running && now >= self.stirred + QUIET)
         {
             Some(Why::Idle)
