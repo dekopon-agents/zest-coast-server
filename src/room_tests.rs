@@ -620,6 +620,14 @@ fn a_restart_lets_a_race_finish_and_starts_no_more() {
     t.wait(EMPTY_AT_THE_END + 100);
     assert!(t.room.over(t.now).is_some());
 
+    // Nor go on to start one that is loading.
+    let mut t = Table::with(2);
+    t.start(1);
+    assert_eq!(t.phase(), "loading");
+    t.room.close();
+    t.wait(LOADING);
+    assert_eq!(t.room.races, 0);
+
     let mut t = Table::with(2);
     t.room.close();
     t.start(1);
@@ -627,6 +635,53 @@ fn a_restart_lets_a_race_finish_and_starts_no_more() {
         (t.phase(), t.room.over(t.now)),
         ("lobby", Some(Why::Restart))
     );
+}
+
+#[test]
+fn loading_only_goes_forward() {
+    let mut t = Table::with(2);
+    t.load(1);
+    t.load(2);
+    t.start(1);
+    t.say(2, Say::Loaded { load: 0 });
+    t.wait(100);
+    assert_eq!(t.phase(), "race");
+    let heard = t.heard.len();
+    for _ in 0..5 {
+        t.say(2, Say::Loaded { load: u32::MAX });
+    }
+    assert_eq!(t.heard.len(), heard);
+}
+
+#[test]
+fn a_seat_is_gone_after_a_minute_even_between_beats() {
+    let mut t = Table::with(2);
+    t.drop(2);
+    t.now += KEEP_SEAT + 1;
+    t.back(3, 2);
+    assert_eq!(t.room.players.last().unwrap().id, 3);
+}
+
+#[test]
+fn nobody_can_call_the_last_lap_before_it_could_be_ridden() {
+    let mut t = Table::race(2);
+    t.progress(1, 200, 0.0);
+    assert!(t.room.race.as_ref().unwrap().last_lap.is_none());
+}
+
+#[test]
+fn a_full_room_with_the_longest_names_fits_the_limit() {
+    let mut t = Table::raced(8);
+    let name = "🍊".repeat(16);
+    for player in &mut t.room.players {
+        player.name.clone_from(&name);
+        player.points = u32::MAX;
+    }
+    for rider in &mut t.room.race.as_mut().unwrap().riders {
+        rider.name.clone_from(&name);
+    }
+    let long = Tell::Room(t.room.view(t.now)).text().len();
+    assert!(long <= 4096, "{long}");
 }
 
 #[test]

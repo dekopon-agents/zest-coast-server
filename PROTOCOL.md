@@ -4,7 +4,7 @@ One WebSocket per player, at `/play`. Text messages are JSON objects with a type
 
 Each browser rides its own craft and says where it is. The server owns the room, the clock, the start, the finishing order and the results. It never looks inside a craft.
 
-A message is at most 2,048 bytes. A message that doesn't decode ends the connection. A message that decodes but makes no sense now, such as `start` from somebody who isn't the host, is ignored.
+A message from a browser is at most 2,048 bytes, and one from the server at most 4,096. A message that doesn't decode ends the connection. A message that decodes but makes no sense now, such as `start` from somebody who isn't the host, is ignored.
 
 Text and binary messages share one stream, in order. Text is never dropped, only craft are. Somebody who falls more than 64 text messages behind is disconnected, and comes back with their token to the room as it is.
 
@@ -53,7 +53,7 @@ The answer is `welcome`, then a `kit` for every other player, then `room`. Or it
 | `awake` | `on` | `false` as the tab is hidden, `true` when it is back. Also `true` about once a minute while somebody is really playing |
 | `leave` | | Gives up the seat at once. Don't send it on `pagehide`: a refresh fires that too |
 
-The first race starts when everyone awake is ready and there are at least two, or when the host says. After a race it starts when everyone awake has tapped Again, or at `again` if anybody has. If nobody has by then, nothing starts, and the next to tap gives the others 20 seconds more. Riders who are in can tap while the rest are still out. `ready` in `players` says whether a tap was heard: one that was on its way as the race ended was not.
+The first race starts when everyone awake is ready and there are at least two, or when the host says. After a race it starts when everyone awake has tapped Again, or at `again` if anybody has. If nobody has by then, nothing starts, and the next to tap gives the others 20 seconds more. Riders who are in can tap while the rest are still out. `ready` in `players` says whether a tap was heard: one that was on its way as the race ended was not. A tap that was heard still counts after the host picks another course.
 
 Every start then waits until everyone awake has loaded, for at most 20 seconds, and gives four seconds' notice of Go. None of that needs the host.
 
@@ -80,7 +80,7 @@ Beyond 30 at once or 5 a second the server reads them more slowly, and everythin
   - `riders`, front of the grid first: `seat`, `name`, `finish` (tick or `null`), `place` (`null` until certain), `points`.
 - `closing`: the server is about to restart. This race can finish.
 
-A place, once given, never changes. Finishes within 3 ticks of each other share one. A seat that isn't in `riders` is a late friend riding about.
+A finish waits up to two seconds for the others to report past it. A place, once given, never changes, so a finish that arrives after that goes behind it, whatever its tick. Finishes within 3 ticks of the first one in that place share it: at 0, 3 and 5 the places are 1, 1 and 3. A seat that isn't in `riders` is a late friend riding about.
 
 **`kit`**: `seat`, `kit`. **`emote`**: `now`, `seat`, `id`. **`duck`**: `now`, `from`, `to`; the browser in seat `to` puts the duck in front of its own rider. You hear your own as well.
 
@@ -143,7 +143,7 @@ Ignore the craft in a packet from another world, but do acknowledge it. Send you
 
 The server sends the newest of every other craft heard from in the last half second, about 30 times a second. A tick you have already seen is a repeat. A craft that stops coming should coast, then fade.
 
-If `bufferedAmount` isn't zero, skip a craft packet instead of adding to the queue. Beyond 60 binary messages a second, clocks included, the server drops the extra.
+If `bufferedAmount` isn't zero, skip a craft packet instead of adding to the queue. Beyond 60 binary messages at once, or 60 a second after that, clocks included, the server drops the extra.
 
 ### The body
 
