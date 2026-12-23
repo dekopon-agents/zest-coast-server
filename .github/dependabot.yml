@@ -1,0 +1,27 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    groups:
+      cargo:
+        update-types: [minor, patch]
+    ignore:
+      # These two follow axum and tungstenite, or the build carries two copies of each.
+      - dependency-name: tokio-tungstenite
+      - dependency-name: getrandom
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Etc/UTC
+
+  - package-ecosystem: github-actions
+    directory: /
+    groups:
+      actions:
+        patterns: ["*"]
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:30"
+      timezone: Etc/UTC

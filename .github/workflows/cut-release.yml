@@ -1,0 +1,32 @@
+name: Cut release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tags:
+        description: The tag to create, such as v0.1.0
+        type: string
+        required: true
+      sha:
+        description: The commit on main to tag; empty means main's HEAD
+        type: string
+        default: ""
+      dry_run:
+        description: Check and create the tags without pushing them
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  cut:
+    uses: dekopon-agents/provider-workflows/.github/workflows/cut-release.yml@2033d4c7ef345bdf640204d53a36d4108ffadeba # main, 2026-10-18
+    with:
+      tags: ${{ inputs.tags }}
+      sha: ${{ inputs.sha }}
+      package: zest-coast-server
+      dry_run: ${{ inputs.dry_run }}
+    secrets:
+      DEKOPON_RELEASE_APP_ID: ${{ secrets.DEKOPON_RELEASE_APP_ID }}
+      DEKOPON_RELEASE_APP_KEY: ${{ secrets.DEKOPON_RELEASE_APP_KEY }}
