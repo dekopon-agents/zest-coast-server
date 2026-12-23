@@ -73,7 +73,7 @@ Beyond 30 at once or 5 a second the server reads them more slowly, and everythin
 - `players`: `seat`, `name`, `rules`, `ready`, `loaded`, `away` (gone or hidden), `points` for the evening.
 - `race`: the race that is on, or the last one, or `null`.
   - `race`: its number in this room. Pay a player's points once for each room code and race number, however often the results arrive. `course`, `laps` and `catch_up` are settled when it starts.
-  - `start`: Go. The race clock is `tick - start`: negative in the countdown and zero at Go, on every screen. There is no other clock.
+  - `start`: Go. The race clock is `tick - start`: negative in the countdown and zero at Go, on every screen. Waves run on the room's ticks.
   - `last_lap`: the tick the last-lap surprise begins, about a second ahead, or `null`. If it has already passed when you hear of it, change the course at once.
   - `ends`: the tick when everybody still out is placed by distance, or `null` until somebody finishes.
   - `over`: these are the results.
@@ -174,9 +174,20 @@ This part is between browsers. The server passes it on unread, so it can change 
 | 29 | u8 | rest before the next hop | 1/100 s |
 | 30 | u8 | taps: ticks before this one that hop last went down, low 4 bits; boost, high 4 bits. 15 for none lately | tick |
 
-Flags, from bit 0: hop held, boost held, boosting, flying, down, moved (put back on the course: jump, don't slide), shield, perched; bits 8–10 the handling level; bits 11–13 the trick (0 none, 1 leaf-spin, 2 peel-flip, 3 cedar-roll, 4 mustache-twirl); bit 14 set if the trick goes the negative way; bit 15 spare. The taps are there because one shorter than the gap between packets would otherwise never be seen. Values too big for their field are clamped, not wrapped.
+Flags, from bit 0: hop held, boost held, boosting, flying, down, moved (put back on the course: jump, don't slide), shield, perched; bits 8–10 the handling level; bits 11–13 the trick (0 none, 1 leaf-spin, 2 peel-flip, 3 cedar-roll, 4 mustache-twirl); bit 14 set if the trick goes the negative way; bit 15 set while a landing waits for the water to take the craft. The taps are there because one shorter than the gap between packets would otherwise never be seen. Values too big for their field are clamped, not wrapped.
 
-A craft also carries how it is landing: `plunge`, `hard`, `deep`, `grade`, `tip`, `rock`, `leant` and `waiting`. They go after byte 30, and `waiting` in bit 15, once the landing model is settled. Until then a landing is predicted without them.
+Bytes 31 to 37 are the landing the craft is still in the water from, and 38 is how far it has come:
+
+| Byte | Type | Field | Unit |
+|---|---|---|---|
+| 31 | u8 | plunge | 1/255 |
+| 32 | u8 | hard | 1/180 |
+| 33 | u8 | deep | 1/250 m |
+| 34 | u8 | grade | 1/255 |
+| 35 | i8 | tip | 1/16 |
+| 36 | i8 | rock | 1/32 |
+| 37 | u8 | leant | 1/200 |
+| 38 | i16 | travelled since the start | m |
 
 ## Versions
 
