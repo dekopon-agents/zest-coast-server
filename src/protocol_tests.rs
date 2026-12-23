@@ -255,6 +255,7 @@ fn nonsense_is_refused() {
         assert!(said(message("x".repeat(most))), "{most}");
         assert!(!said(message("x".repeat(most + 1))), "{most}");
     }
+    assert!(!said(json!({"t": "item", "world": 1, "body": "\u{1}"})));
 }
 
 #[test]

@@ -1070,6 +1070,22 @@ fn a_server_that_is_stopping_calls_no_race_off() {
 }
 
 #[test]
+fn a_switch_nobody_is_looking_at_waits_for_somebody() {
+    let mut t = Table::race(2);
+    t.say(2, Say::Awake { on: false });
+    t.switch(1, "cedar-cove");
+    t.say(1, Say::Awake { on: false });
+    t.wait(5000);
+    assert_eq!(t.phase(), "loading");
+    t.say(1, Say::Awake { on: true });
+    t.wait(33);
+    assert_eq!(t.phase(), "loading", "awake, and still loading");
+    t.load(1);
+    t.wait(33);
+    assert_eq!(t.phase(), "race");
+}
+
+#[test]
 fn a_switch_to_the_same_course_starts_it_over() {
     let mut t = Table::race(2);
     t.wait(30_000);
@@ -1163,6 +1179,8 @@ fn an_item_goes_to_everybody_else_in_the_race() {
 #[test]
 fn a_round_trip_is_timed_once_and_never_over_a_nap() {
     let mut t = Table::with(2);
+    t.load(1);
+    t.load(2);
     let mut sent = 0_u16;
     let mut send = |t: &mut Table| {
         t.wait(33);
@@ -1193,4 +1211,20 @@ fn a_round_trip_is_timed_once_and_never_over_a_nap() {
     t.wait(5000);
     t.say(2, Say::Awake { on: true });
     assert_eq!((t.room.away(), ack(&mut t, last)), (0, None));
+
+    // Nor what was sent before or while the next course loads.
+    send(&mut t);
+    let setup = Setup {
+        course: "cedar-cove".into(),
+        ..t.room.setup.clone()
+    };
+    t.say(1, Say::Setup(setup));
+    let world = t.room.world;
+    let ack = |t: &mut Table, number| t.room.moved(t.now, 2, super::low(world), number, &[]);
+    let last = send(&mut t);
+    t.wait(3000);
+    assert_eq!(ack(&mut t, last), None);
+    t.load(2);
+    let next = send(&mut t);
+    assert_eq!(ack(&mut t, next), Some(0));
 }

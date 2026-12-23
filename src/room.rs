@@ -74,7 +74,7 @@ struct Player {
     craft: Option<(Ms, Craft)>,
     sent: u16,
     acked: u16,
-    /// When each packet in flight was sent, by the end of its number. None for one that nobody was looking at.
+    /// When each packet in flight was sent, by the end of its number. None for one that wouldn't be answered at once.
     sent_at: [Option<Ms>; SENT_AT],
 }
 
@@ -421,6 +421,9 @@ impl Room {
         let fresh = self.setup.course != setup.course || self.setup.more != setup.more;
         if fresh {
             self.load += 1;
+            for player in &mut self.players {
+                player.sent_at = [None; SENT_AT];
+            }
             self.new_world();
         }
         self.changed |= self.setup != setup;
@@ -524,7 +527,9 @@ impl Room {
         let packet = state(low(self.world), number, crafts.into_iter());
         let me = &mut self.players[at];
         me.sent = number;
-        me.sent_at[slot(number)] = me.away.is_none().then_some(now);
+        // A page that is hidden, or still loading, answers when it is done with that.
+        let answers = me.away.is_none() && me.loaded >= self.load;
+        me.sent_at[slot(number)] = answers.then_some(now);
         Some(packet)
     }
 
@@ -559,11 +564,17 @@ impl Room {
                 }
             }
             Phase::Loading { load, until } => {
-                let waiting = self
+                let (mut here, mut loaded) = (0, 0);
+                for player in self
                     .players
                     .iter()
-                    .any(|p| p.away.is_none() && self.rides(p) && p.loaded < load);
-                if !waiting || now >= until {
+                    .filter(|p| p.away.is_none() && self.rides(p))
+                {
+                    here += 1;
+                    loaded += usize::from(player.loaded >= load);
+                }
+                // With nobody looking there is nobody to say so, and it waits.
+                if (here > 0 && loaded == here) || now >= until {
                     self.go(now);
                 }
             }

@@ -160,7 +160,7 @@ pub fn say(text: &str) -> Result<Say, Bad> {
         Say::Progress(progress) => progress.keep.len() <= MAX_KEEP && progress.at.abs() < 1e6,
         Say::Emote { id, .. } => slug(id),
         Say::Duck { to, .. } => usize::from(*to) < SEATS,
-        Say::Item { body, .. } => body.len() <= MAX_ITEM,
+        Say::Item { body, .. } => plain(body, MAX_ITEM),
         Say::Ready { .. }
         | Say::Loaded { .. }
         | Say::Start { .. }
@@ -172,11 +172,12 @@ pub fn say(text: &str) -> Result<Say, Bad> {
 }
 
 fn sound(setup: &Setup) -> bool {
-    slug(&setup.course)
-        && (1..=MAX_LAPS).contains(&setup.laps)
-        // A control character takes six bytes in JSON, and `room` has a limit.
-        && setup.more.len() <= MAX_MORE
-        && !setup.more.bytes().any(|b| b.is_ascii_control())
+    slug(&setup.course) && (1..=MAX_LAPS).contains(&setup.laps) && plain(&setup.more, MAX_MORE)
+}
+
+/// A control character takes six bytes in JSON, so none may come in where the length matters.
+fn plain(text: &str, most: usize) -> bool {
+    text.len() <= most && !text.bytes().any(|b| b.is_ascii_control())
 }
 
 fn slug(id: &str) -> bool {

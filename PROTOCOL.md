@@ -51,7 +51,7 @@ The answer is `welcome`, then a `kit` for every other player, then `room`. Or it
 | `finish` | `world`, `tick` | Send it before the first craft packet from after the line |
 | `emote` | `world`, `id` | |
 | `duck` | `world`, `to` | A seat |
-| `item` | `world`, `body` (any string up to 200 bytes) | Something thrown, or a hit. Riders only, during a race. See below |
+| `item` | `world`, `body` (any string up to 200 bytes without control characters) | Something thrown, or a hit. Riders only, during a race. See below |
 | `awake` | `on` | `false` as the tab is hidden, `true` when it is back. Also `true` about once a minute while somebody is really playing |
 | `leave` | | Gives up the seat at once. Don't send it on `pagehide`: a refresh fires that too |
 
@@ -59,7 +59,7 @@ The first race starts when everyone awake is ready and there are at least two, o
 
 Every start then waits until everyone awake has loaded, for at most 20 seconds, and gives four seconds' notice of Go. None of that needs the host.
 
-`switch` is `setup` and `start` in one, and it works at any time. During a race it calls the race off. That race gets no places, no points and no results, and `race` is `null` until the next one starts. Points from earlier races stay. The room goes to `loading`, and from there it is a start like any other: answer `loaded`, and the race begins by itself. Its grid takes everyone with the host's rules who hasn't been away for ten seconds, late friends included.
+`switch` is `setup` and `start` in one, and it works at any time. During a race it calls the race off. That race gets no places, no points and no results, and `race` is `null` until the next one starts. Points from earlier races stay. The room goes to `loading`, and from there it is a start like any other: answer `loaded`, and the race begins by itself. If everyone has the course already, the next `room` you hear may be the next race, with no `loading` and no `null` between, so tell races apart by `world`. Its grid takes everyone with the host's rules who hasn't been away for ten seconds, late friends included.
 
 - While a race is on, only the seat in `host` can do it, even when `anyone` is set.
 - While a race is loading, another course or `more` gives everyone the 20 seconds again. Other laps don't.
@@ -98,7 +98,7 @@ A finish waits up to two seconds for the others to report past it. A place, once
 
 **`kit`**: `seat`, `kit`. **`emote`**: `now`, `seat`, `id`. **`duck`**: `now`, `from`, `to`; the browser in seat `to` puts the duck in front of its own rider. You hear your own as well.
 
-**`item`**: `now`, `seat` (who sent it), `body`. You don't hear your own. It belongs to the `world` of the last `room` before it. Any string may arrive, so check it, and ignore one from a seat you aren't drawing. Somebody with 32 text messages still waiting is sent no items until they catch up.
+**`item`**: `now`, `seat` (who sent it), `body`. You don't hear your own. It belongs to the `world` of the last `room` before it. Any string may arrive, so check it, and ignore one from a seat you aren't drawing, or from before your first `room`. One sent while you were reconnecting never comes, so whatever has to last belongs in a craft's body. Somebody with 32 text messages still waiting is sent no items until they catch up.
 
 **`bye`** is the last message on a connection.
 
