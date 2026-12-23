@@ -1,4 +1,4 @@
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::*;
 
@@ -89,6 +89,21 @@ fn every_example_from_a_browser_is_understood() {
             }
         }
     }
+    let setup = Setup {
+        course: "cedar-cove".into(),
+        laps: 3,
+        catch_up: false,
+        more: r#"{"night":true,"items":true}"#.into(),
+    };
+    assert_eq!(
+        say(&example("from_browser", "another course now").to_string()),
+        Ok(Say::Switch { world: 2, setup })
+    );
+    // A page from before there was more.
+    let Ok(Say::Setup(old)) = say(&example("from_browser", "pick a course").to_string()) else {
+        panic!("not a setup")
+    };
+    assert_eq!(old.more, "");
     assert_eq!(
         say(&example("from_browser", "finish").to_string()),
         Ok(Say::Finish {
@@ -156,6 +171,14 @@ fn what_the_server_says_matches_its_examples() {
             },
         ),
         (
+            "item",
+            Tell::Item {
+                now: 5400,
+                seat: 1,
+                body: r#"{"throw":"tomato","tick":5398}"#,
+            },
+        ),
+        (
             "bye, bad_message",
             Tell::Bye {
                 why: Why::BadMessage,
@@ -213,11 +236,25 @@ fn nonsense_is_refused() {
             _ => panic!("{example}"),
         }
     }
-    let big = "x".repeat(1025);
-    assert_eq!(
-        say(&serde_json::json!({"t": "kit", "kit": big}).to_string()),
-        Err(Bad)
-    );
+    let said = |value: Value| say(&value.to_string()).is_ok();
+    for (most, message) in [
+        (
+            1024,
+            (|x| json!({"t": "kit", "kit": x})) as fn(String) -> Value,
+        ),
+        (200, |x| json!({"t": "item", "world": 1, "body": x})),
+        (
+            256,
+            |x| json!({"t": "setup", "course": "x", "laps": 1, "catch_up": true, "more": x}),
+        ),
+        (
+            256,
+            |x| json!({"t": "switch", "world": 1, "course": "x", "laps": 1, "catch_up": true, "more": x}),
+        ),
+    ] {
+        assert!(said(message("x".repeat(most))), "{most}");
+        assert!(!said(message("x".repeat(most + 1))), "{most}");
+    }
 }
 
 #[test]

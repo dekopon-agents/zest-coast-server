@@ -12,7 +12,7 @@ use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
 const USAGE: &str = "usage: zest-coast-server
-       zest-coast-server bots [--url ws://127.0.0.1:8080/play] [--rooms 8] [--riders 8] [--seconds 60]
+       zest-coast-server bots [--url ws://127.0.0.1:8080/play] [--rooms 8] [--riders 8] [--seconds 60] [--items 2]
 
 The server reads LISTEN (0.0.0.0:8080), METRICS_LISTEN (0.0.0.0:9090) and ORIGINS (https://dekopon-agents.github.io),
 a comma-separated list. An origin of http://localhost allows any port.";

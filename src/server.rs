@@ -39,6 +39,12 @@ const FAREWELL: Duration = Duration::from_secs(2);
 const PACKETS: (f64, f64) = (60.0, 60.0);
 /// Everything else, which can't be thrown away: a finish may be among it. It is read as fast as this and no faster.
 const WORDS: (f64, f64) = (30.0, 5.0);
+/// Things thrown, and hits: this many at once, then so many a second. Beyond that they are thrown away. Seven others at
+/// full tilt come to 28 a second for each player, on top of 30 packets.
+const ITEMS: (f64, f64) = (10.0, 4.0);
+/// Somebody with this many words still waiting gets no items: losing one is better than losing the connection.
+const BEHIND: usize = OUTBOX / 2;
+const OUTBOX: usize = 64;
 const FLOOD_PAUSE: Duration = Duration::from_millis(2);
 const LAST_RACES: Duration = Duration::from_secs(5 * 60);
 
@@ -195,6 +201,7 @@ async fn run(app: Arc<App>, mut room: Room, code: String, mut inbox: mpsc::Recei
     };
     let stats = &app.stats;
     let _open = Held::new(&stats.rooms);
+    let mut away = Held::none(&stats.players_away);
     let opened = Instant::now();
     let since = || Ms::try_from(opened.elapsed().as_millis()).unwrap_or(Ms::MAX);
     let mut stage = app.stage.subscribe();
@@ -213,6 +220,7 @@ async fn run(app: Arc<App>, mut room: Room, code: String, mut inbox: mpsc::Recei
                     room.close();
                 }
                 room.beat(now);
+                away.set(room.away() as u64);
                 if let Some(why) = if stage == Stage::Shut { Some(Why::Restart) } else { room.over(now) } {
                     deliver(&mut room, &mut outboxes, now, stats);
                     // Off the list first, so that nobody joins a room that is saying goodbye.
@@ -241,7 +249,11 @@ async fn run(app: Arc<App>, mut room: Room, code: String, mut inbox: mpsc::Recei
                     }
                 }
                 In::Say(conn, say) => room.hear(since(), conn, say),
-                In::Moved(conn, world, ack, crafts) => room.moved(since(), conn, world, ack, &crafts),
+                In::Moved(conn, world, ack, crafts) => {
+                    if let Some(trip) = room.moved(since(), conn, world, ack, &crafts) {
+                        stats.round_trips.add(trip);
+                    }
+                }
                 In::Gone(conn) => {
                     outboxes.remove(&conn);
                     room.dropped(since(), conn);
@@ -270,6 +282,16 @@ fn deliver(room: &mut Room, outboxes: &mut HashMap<Conn, Outbox>, now: Ms, stats
                 let text = Utf8Bytes::from(text);
                 for (conn, outbox) in &*outboxes {
                     put(*conn, outbox, text.clone());
+                }
+            }
+            Out::Others(from, text) => {
+                let text = Utf8Bytes::from(text);
+                for (conn, outbox) in outboxes.iter().filter(|(conn, _)| **conn != from) {
+                    if outbox.words.capacity() > OUTBOX - BEHIND {
+                        put(*conn, outbox, text.clone());
+                    } else {
+                        add(&stats.items_skipped_total, 1);
+                    }
                 }
             }
             Out::Bye(conn, why) => {
@@ -349,7 +371,7 @@ async fn visit(
         }
     };
     let conn = app.conns.fetch_add(1, Relaxed);
-    let (words, words_in) = mpsc::channel(64);
+    let (words, words_in) = mpsc::channel(OUTBOX);
     let (packet, packet_in) = watch::channel(Bytes::new());
     let (seated, answer) = oneshot::channel();
     let join = In::Join {
@@ -415,15 +437,23 @@ async fn listen(
     opened: Instant,
     clock: &mpsc::Sender<Bytes>,
 ) {
-    let (mut packets, mut words) = (
+    let (mut packets, mut words, mut items) = (
         Allowance::new(PACKETS, opened),
         Allowance::new(WORDS, opened),
+        Allowance::new(ITEMS, opened),
     );
     while let Ok(Some(Ok(message))) = timeout(SILENCE, from.next()).await {
         let now = Instant::now();
         add(&app.stats.messages_in_total, 1);
         let heard = match message {
             Message::Text(text) => match protocol::say(&text) {
+                Ok(Say::Item { .. }) if !items.take(now) => {
+                    add(&app.stats.dropped_total, 1);
+                    sleep(FLOOD_PAUSE).await;
+                    true
+                }
+                // Not counted with the words, or a food fight would hold up its own finish.
+                Ok(say @ Say::Item { .. }) => room.send(In::Say(conn, say)).await.is_ok(),
                 Ok(say) => {
                     while !words.take(Instant::now()) {
                         sleep(Duration::from_millis(50)).await;

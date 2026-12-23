@@ -298,3 +298,107 @@ fn an_allowance_forgives_a_burst_but_not_a_flood() {
     assert_eq!(took(&mut allowance, 1000, 500), 26);
     assert_eq!(took(&mut allowance, 1500, 500), 30);
 }
+
+#[tokio::test]
+async fn a_race_is_called_off_for_another_and_things_fly_in_it() {
+    let house = house().await;
+    let (mut host, welcome) = house.enter(None, None).await;
+    let code = welcome["code"].as_str().unwrap().to_owned();
+    let (mut friend, _) = house.enter(Some(&code), None).await;
+    let room = host.hear(|m| m["players"][1]["seat"] == 1).await;
+    host.say(json!({"t": "start", "world": room["world"]}))
+        .await;
+    for guest in [&mut host, &mut friend] {
+        guest
+            .say(json!({"t": "loaded", "load": room["load"]}))
+            .await;
+    }
+    let race = host.hear(|m| m["phase"] == "race").await;
+    host.say(json!({"t": "switch", "world": race["world"], "course": "y", "laps": 2, "catch_up": true, "more": "night"})).await;
+    let mut world = Value::Null;
+    for guest in [&mut host, &mut friend] {
+        let room = guest
+            .hear(|m| m["phase"] == "loading" && m["setup"]["course"] == "y")
+            .await;
+        assert_eq!(
+            (&room["setup"]["more"], &room["race"]),
+            (&"night".into(), &Value::Null)
+        );
+        guest
+            .say(json!({"t": "loaded", "load": room["load"]}))
+            .await;
+    }
+    for guest in [&mut host, &mut friend] {
+        world = guest.hear(|m| m["phase"] == "race").await["world"].clone();
+    }
+
+    // More at once than anybody can throw. The rest are lost, the thrower isn't, and what they say next is heard.
+    for number in 0..100 {
+        host.say(json!({"t": "item", "world": world, "body": number.to_string()}))
+            .await;
+    }
+    host.say(json!({"t": "emote", "world": world, "id": "wave"}))
+        .await;
+    let mut items = Vec::new();
+    loop {
+        let word = friend.hear(|m| m["t"] == "item" || m["t"] == "emote").await;
+        if word["t"] == "emote" {
+            break;
+        }
+        assert_eq!(word["seat"], 0);
+        items.push(word["body"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(
+        items[..10],
+        std::array::from_fn::<_, 10, _>(|i| i.to_string())
+    );
+    assert!(items.len() < 100, "{}", items.len());
+    assert!(house.app.stats.dropped_total.load(Relaxed) > 0);
+}
+
+#[test]
+fn a_food_fight_never_costs_anybody_their_connection() {
+    let hello = |room: Option<&str>| Hello {
+        v: 1,
+        rules: 1,
+        name: "Deke".into(),
+        kit: "{}".into(),
+        room: room.map(str::to_owned),
+        token: None,
+        setup: None,
+    };
+    let setup = protocol::Setup {
+        course: "x".into(),
+        laps: 2,
+        catch_up: true,
+        more: String::new(),
+    };
+    let (mut room, stats) = (Room::new("AAAAAA".into(), setup), Stats::default());
+    let (mut outboxes, mut inboxes) = (HashMap::new(), Vec::new());
+    for conn in 1..=2 {
+        room.join(0, conn, hello(None), conn.to_string()).unwrap();
+        let (words, words_in) = mpsc::channel(OUTBOX);
+        let (packet, packet_in) = watch::channel(Bytes::new());
+        outboxes.insert(conn, Outbox { words, packet });
+        inboxes.push(Inbox {
+            words: words_in,
+            packet: packet_in,
+        });
+    }
+    room.hear(0, 1, Say::Start { world: 1 });
+    room.beat(crate::room::LOADING);
+    deliver(&mut room, &mut outboxes, 0, &stats);
+    let friend = &mut inboxes[1];
+    while friend.words.try_recv().is_ok() {}
+    for _ in 0..200 {
+        let body = "splat".into();
+        room.hear(0, 1, Say::Item { world: 2, body });
+        deliver(&mut room, &mut outboxes, 0, &stats);
+    }
+    assert_eq!(friend.words.len(), BEHIND);
+    assert_eq!(stats.items_skipped_total.load(Relaxed), 200 - BEHIND as u64);
+    let id = "wave".into();
+    room.hear(0, 1, Say::Emote { world: 2, id });
+    deliver(&mut room, &mut outboxes, 0, &stats);
+    assert_eq!((friend.words.len(), outboxes.len()), (BEHIND + 1, 2));
+}

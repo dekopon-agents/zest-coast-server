@@ -21,6 +21,8 @@ use crate::{Failure, USAGE};
 const LAPS: u8 = 2;
 /// Just over what the server takes for the fastest a lap can be.
 const LAP_TICKS: u32 = 11 * 60;
+/// As long as one can be.
+const ITEM: &str = "a tomato at (12.5, 3.0, -40.25), on its way since tick 5400 with a speed of (18.0, 6.5, -2.0), and as much more about it as fits in what the server takes, to see what a food fight costs at its worst.!";
 const KIT: &str = r##"{"head":"cedar-ranger-cap","face":"handlebar-mustache","eyewear":"safety-glasses","torso":"pirate-stripes","neck":"least-wake-lanyard","arms":"mint-wristbands","waist":"floral-shorts","feet":"roller-skates","back":"cedar-tree-backpack","hand":"cardboard-sword","craft":"broker-bullet","emote":"wave","tints":{"torso":{"primary":"#ff8800"}}}"##;
 
 struct Options {
@@ -28,6 +30,8 @@ struct Options {
     rooms: usize,
     riders: usize,
     seconds: u64,
+    /// Thrown by each rider in each second of a race.
+    items: u32,
 }
 
 fn options(args: &[String]) -> Result<Options, Failure> {
@@ -36,6 +40,7 @@ fn options(args: &[String]) -> Result<Options, Failure> {
         rooms: 8,
         riders: protocol::SEATS,
         seconds: 60,
+        items: 2,
     };
     for pair in args.chunks(2) {
         let [name, value] = pair else {
@@ -46,6 +51,7 @@ fn options(args: &[String]) -> Result<Options, Failure> {
             "--rooms" => options.rooms = value.parse()?,
             "--riders" => options.riders = value.parse()?,
             "--seconds" => options.seconds = value.parse()?,
+            "--items" => options.items = value.parse()?,
             _ => return Err(USAGE.into()),
         }
     }
@@ -59,12 +65,13 @@ struct Tally {
     words: AtomicU64,
     bytes: AtomicU64,
     races: AtomicU64,
+    items: AtomicU64,
     /// How old other riders were when a packet brought them, in ticks.
     ages: Mutex<Vec<u32>>,
 }
 
 pub async fn run(args: &[String]) -> Result<(), Failure> {
-    let options = options(args)?;
+    let options = Arc::new(options(args)?);
     let tally = Arc::new(Tally::default());
     let until = Instant::now() + Duration::from_secs(options.seconds);
     let mut riders = JoinSet::new();
@@ -75,9 +82,8 @@ pub async fn run(args: &[String]) -> Result<(), Failure> {
             // One after another, or they use up the places for sockets without a seat.
             let after = Duration::from_millis(((room * options.riders + number) * 15) as u64);
             let rider = ride(
-                options.url.clone(),
+                Arc::clone(&options),
                 number,
-                options.riders,
                 code.take(),
                 codes.clone(),
                 until,
@@ -105,13 +111,14 @@ pub async fn run(args: &[String]) -> Result<(), Failure> {
     let races = tally.races.load(Relaxed) / options.riders.max(1) as u64;
     let a_second = |count: &AtomicU64| count.load(Relaxed) / options.seconds.max(1);
     println!(
-        "{} rooms of {} for {} s: {} messages/s up, {} packets/s and {} words/s down, {} kB/s down, riders {:.0} ms old (99%: {:.0} ms), {races} races finished, {lost} riders lost",
+        "{} rooms of {} for {} s: {} messages/s up, {} packets/s and {} words/s down, {} of them items, {} kB/s down, riders {:.0} ms old (99%: {:.0} ms), {races} races finished, {lost} riders lost",
         options.rooms,
         options.riders,
         options.seconds,
         a_second(&tally.sent),
         a_second(&tally.packets),
         a_second(&tally.words),
+        a_second(&tally.items),
         a_second(&tally.bytes) / 1000,
         age(50),
         age(99),
@@ -119,6 +126,10 @@ pub async fn run(args: &[String]) -> Result<(), Failure> {
     if lost > 0
         || (options.riders > 1 && tally.packets.load(Relaxed) == 0)
         || (options.seconds >= 60 && races < options.rooms as u64)
+        || (options.seconds >= 60
+            && options.riders > 1
+            && options.items > 0
+            && tally.items.load(Relaxed) == 0)
     {
         return Err("the load test failed".into());
     }
@@ -134,9 +145,8 @@ struct Heat {
 }
 
 async fn ride(
-    url: String,
+    options: Arc<Options>,
     number: usize,
-    riders: usize,
     code: Option<watch::Sender<Option<String>>>,
     mut codes: watch::Receiver<Option<String>>,
     until: Instant,
@@ -147,7 +157,7 @@ async fn ride(
     } else {
         codes.wait_for(Option::is_some).await?.clone()
     };
-    let mut request = url.into_client_request()?;
+    let mut request = options.url.as_str().into_client_request()?;
     request.headers_mut().insert(
         header::ORIGIN,
         HeaderValue::from_static("https://dekopon-agents.github.io"),
@@ -188,6 +198,9 @@ async fn ride(
                 let now = tick((ours() + offset).max(0.0) as u64);
                 if let Some(heat) = heat.as_mut().filter(|heat| !heat.finished && now >= heat.start) {
                     let ridden = now - heat.start;
+                    if (beats + number as u32) % 30 < options.items {
+                        say.push(Message::text(json!({"t": "item", "world": heat.world, "body": ITEM}).to_string()));
+                    }
                     // Everyone a little slower than the last, except for the odd dead heat.
                     let lap_ticks = LAP_TICKS + (number / 2) as u32 * 7;
                     let lap = u8::try_from(ridden / lap_ticks)?.min(LAPS);
@@ -249,10 +262,13 @@ async fn ride(
                             if !running && heat.take().is_some() {
                                 tally.races.fetch_add(1, Relaxed);
                             }
-                            if word["phase"] == "lobby" && voted < world && word["players"].as_array().map(Vec::len) == Some(riders) {
+                            if word["phase"] == "lobby" && voted < world && word["players"].as_array().map(Vec::len) == Some(options.riders) {
                                 voted = world;
                                 say.push(Message::text(json!({"t": "ready", "world": world, "on": true}).to_string()));
                             }
+                        }
+                        Some("item") => {
+                            tally.items.fetch_add(1, Relaxed);
                         }
                         Some("bye") => return Err(format!("told {}", word["why"]).into()),
                         _ => {}
@@ -323,7 +339,17 @@ fn layout(ride: &Ride) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use crate::protocol::say;
     use crate::protocol::tests::{examples, unhex};
+
+    #[test]
+    fn bots_throw_the_longest_item_there_is() {
+        let item = |body: &str| {
+            say(&serde_json::json!({"t": "item", "world": 1, "body": body}).to_string()).is_ok()
+        };
+        assert!(item(super::ITEM));
+        assert!(!item(&format!("{}!", super::ITEM)));
+    }
 
     #[test]
     fn bots_lay_out_a_craft_as_the_examples_do() {

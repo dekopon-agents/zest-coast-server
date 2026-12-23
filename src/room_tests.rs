@@ -9,6 +9,8 @@ struct Table {
     room: Room,
     now: Ms,
     heard: Vec<(Option<Conn>, Value)>,
+    /// Who was left out of what went to everybody else.
+    others: Vec<Conn>,
 }
 
 impl Table {
@@ -17,11 +19,13 @@ impl Table {
             course: "sunny-side-up".into(),
             laps: 2,
             catch_up: true,
+            more: String::new(),
         };
         Self {
             room: Room::new("K7M2QX".into(), setup),
             now: 0,
             heard: Vec::new(),
+            others: Vec::new(),
         }
     }
 
@@ -78,6 +82,10 @@ impl Table {
             self.heard.push(match out {
                 Out::One(conn, text) => (Some(conn), serde_json::from_str(&text).unwrap()),
                 Out::All(text) => (None, serde_json::from_str(&text).unwrap()),
+                Out::Others(from, text) => {
+                    self.others.push(from);
+                    (None, serde_json::from_str(&text).unwrap())
+                }
                 Out::Bye(conn, why) => (
                     Some(conn),
                     serde_json::from_str(&Tell::Bye { why }.text()).unwrap(),
@@ -178,6 +186,36 @@ impl Table {
     fn start(&mut self, conn: Conn) {
         let world = self.room.world;
         self.say(conn, Say::Start { world });
+    }
+
+    fn switch(&mut self, conn: Conn, course: &str) {
+        let world = self.room.world;
+        self.switch_in(world, conn, course);
+    }
+
+    fn switch_in(&mut self, world: u32, conn: Conn, course: &str) {
+        let setup = Setup {
+            course: course.into(),
+            ..self.room.setup.clone()
+        };
+        self.say(conn, Say::Switch { world, setup });
+    }
+
+    fn item(&mut self, conn: Conn) {
+        let (world, body) = (self.room.world, "splat".into());
+        self.say(conn, Say::Item { world, body });
+    }
+
+    fn course(&self) -> &str {
+        self.view()["setup"]["course"].as_str().unwrap()
+    }
+
+    fn points(&self) -> Vec<u64> {
+        let players = self.view()["players"].as_array().unwrap();
+        players
+            .iter()
+            .map(|p| p["points"].as_u64().unwrap())
+            .collect()
     }
 
     fn ready(&mut self, conn: Conn) {
@@ -433,13 +471,7 @@ fn a_dead_heat_shares_a_place_and_does_not_spread() {
     // 3 is within three ticks of 2, but not of 1, whose place it would be.
     assert_eq!(t.places(), [Some(1), Some(1), Some(3), Some(4)]);
     assert_eq!(t.view()["race"]["over"], true);
-    let points: Vec<_> = t.view()["players"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p["points"].as_u64().unwrap())
-        .collect();
-    assert_eq!(points, [4, 4, 2, 1]);
+    assert_eq!(t.points(), [4, 4, 2, 1]);
 
     // Again: the leaders start at the back.
     t.start(1);
@@ -697,6 +729,10 @@ fn nobody_can_call_the_last_lap_before_it_could_be_ridden() {
 #[test]
 fn a_full_room_with_the_longest_names_fits_the_limit() {
     let mut t = Table::raced(8);
+    // Each of these takes two bytes on its way.
+    let more = "\"".repeat(256);
+    t.room.setup.more.clone_from(&more);
+    t.room.race.as_mut().unwrap().setup.more = more;
     let name = "🍊".repeat(16);
     for player in &mut t.room.players {
         player.name.clone_from(&name);
@@ -756,6 +792,7 @@ fn what_was_said_before_the_world_changed_is_too_late() {
             course: "cedar-cove".into(),
             laps: 2,
             catch_up: true,
+            more: String::new(),
         }),
     );
     assert!(t.room.packet(t.now, 2).is_none());
@@ -812,8 +849,14 @@ fn the_host_can_leave_at_any_moment() {
         assert!(tick(t.now) < t.view()["race"]["start"].as_u64().unwrap() as u32);
         t
     };
+    let switched = || {
+        let mut t = Table::race(3);
+        t.switch(1, "cedar-cove");
+        t
+    };
     for leave in [true, false] {
         for mut t in [
+            switched(),
             Table::with(3),
             loading(),
             countdown(),
@@ -840,4 +883,314 @@ fn the_host_can_leave_at_any_moment() {
             assert_eq!(t.view()["race"]["over"], true, "{before}, left {leave}");
         }
     }
+}
+
+#[test]
+fn a_switch_calls_the_race_off_and_starts_another_by_itself() {
+    let mut t = Table::race(2);
+    t.wait(70_000 - t.now);
+    t.progress(2, 1, 700.0);
+    let world = t.room.world;
+    let setup = Setup {
+        course: "cedar-cove".into(),
+        laps: 3,
+        catch_up: false,
+        more: r#"{"night":true,"items":true}"#.into(),
+    };
+    t.say(1, Say::Switch { world, setup });
+    assert_eq!(
+        *t.view(),
+        example("from_server", "called off for another course")
+    );
+
+    // With points from an earlier race, a rider who is in and a late friend riding about.
+    let mut t = Table::raced(3);
+    let points = t.points();
+    t.start(1);
+    t.wait(33 + COUNTDOWN);
+    t.join(4).unwrap();
+    t.wait(40_000);
+    t.finish(2, tick(t.now));
+    t.at(3, tick(t.now));
+    let (old, number) = (t.room.world, t.view()["race"]["race"].as_u64().unwrap());
+    t.switch(1, "cedar-cove");
+    assert_eq!((t.phase(), t.course()), ("loading", "cedar-cove"));
+    assert!(t.room.packet(t.now, 2).is_none());
+    // What was on its way counts for nothing.
+    let world = old;
+    let tick = tick(t.now);
+    t.say(3, Say::Finish { world, tick });
+    let progress = Progress {
+        world,
+        lap: 1,
+        at: 900.0,
+        keep: String::new(),
+    };
+    t.say(3, Say::Progress(progress));
+    for conn in 1..=3 {
+        t.load(conn);
+    }
+    t.wait(1000);
+    assert_eq!(t.phase(), "loading", "the late friend is still loading");
+    t.load(4);
+    t.wait(33);
+    let race = &t.view()["race"];
+    assert_eq!(
+        (t.phase(), &race["course"], race["race"].as_u64()),
+        ("race", &Value::from("cedar-cove"), Some(number + 1))
+    );
+    assert_eq!(t.places(), [None; 4]);
+    assert_eq!(t.points(), [&points[..], &[0]].concat());
+    assert!(
+        t.room
+            .race
+            .as_ref()
+            .unwrap()
+            .riders
+            .iter()
+            .all(|r| { r.finish.is_none() && r.progress.is_none() })
+    );
+}
+
+#[test]
+fn a_tap_meant_for_one_race_never_cancels_the_next() {
+    // Two taps before the first was answered: the first one counts.
+    let mut t = Table::race(2);
+    let old = t.room.world;
+    t.switch(1, "cedar-cove");
+    t.switch_in(old, 1, "mint-marsh");
+    assert_eq!(t.course(), "cedar-cove");
+
+    // Two in a row, each said after the last was heard. Everyone has the whole time to load the second.
+    t.load(1);
+    t.load(2);
+    t.switch(1, "mint-marsh");
+    t.wait(LOADING - 100);
+    assert_eq!((t.phase(), t.course()), ("loading", "mint-marsh"));
+    let loading = t.room.world;
+    t.wait(200);
+    assert_eq!(
+        (t.phase(), &t.view()["race"]["course"]),
+        ("race", &Value::from("mint-marsh"))
+    );
+
+    // One said while that was loading, and heard after it began.
+    t.switch_in(loading, 1, "cedar-cove");
+    assert_eq!((t.phase(), t.course()), ("race", "mint-marsh"));
+}
+
+#[test]
+fn only_the_host_can_call_a_race_off() {
+    let mut t = Table::race(3);
+    t.switch(2, "cedar-cove");
+    assert_eq!(t.phase(), "race");
+    // Not even while the host is away and anyone may do the rest of the job.
+    t.drop(1);
+    t.wait(AWAY + 100);
+    assert_eq!(t.view()["anyone"], true);
+    t.switch(2, "cedar-cove");
+    assert_eq!(t.phase(), "race");
+    t.wait(KEEP_SEAT);
+    t.switch(2, "cedar-cove");
+    assert_eq!(t.phase(), "loading");
+
+    let mut t = Table::with(2);
+    t.switch(2, "cedar-cove");
+    assert_eq!((t.phase(), t.course()), ("lobby", "sunny-side-up"));
+    t.say(1, Say::Awake { on: false });
+    t.wait(AWAY + 100);
+    t.switch(2, "cedar-cove");
+    assert_eq!((t.phase(), t.course()), ("loading", "cedar-cove"));
+}
+
+#[test]
+fn a_switch_finds_everyone_wherever_they_are() {
+    let mut t = Table::race(4);
+    t.wait(20_000);
+    t.progress(2, 1, 432.0);
+    t.drop(3);
+    t.say(4, Say::Awake { on: false });
+    t.wait(AWAY - 5000);
+    t.drop(2);
+    t.switch(1, "cedar-cove");
+    t.load(1);
+    // Nobody waits for a line that is down, but one that comes back in time is waited for again.
+    t.back(12, 2);
+    let welcome = t.to(12, "welcome").unwrap();
+    assert!(welcome["progress"].is_null());
+    t.wait(6000);
+    assert_eq!(t.phase(), "loading");
+    t.load(12);
+    t.wait(33);
+    // The other two have been away for more than ten seconds. They ride about when they are back.
+    assert_eq!((t.phase(), t.places().len()), ("race", 2));
+    t.back(13, 3);
+    assert_eq!((t.phase(), t.places().len()), ("race", 2));
+
+    // Down for a moment as it starts, and on the grid all the same.
+    let mut t = Table::race(2);
+    t.drop(2);
+    t.switch(1, "cedar-cove");
+    t.load(1);
+    t.wait(33);
+    assert_eq!((t.phase(), t.places().len()), ("race", 2));
+
+    // Whoever left the old race no longer holds a seat in it.
+    let mut t = Table::race(8);
+    t.say(2, Say::Leave);
+    assert_eq!(t.join(9), Err(Why::Full));
+    t.switch(1, "cedar-cove");
+    t.join(9).unwrap();
+    assert_eq!(t.to(9, "welcome").unwrap()["seat"], 1);
+}
+
+#[test]
+fn a_server_that_is_stopping_calls_no_race_off() {
+    let mut t = Table::race(2);
+    t.room.close();
+    t.wait(40_000);
+    t.switch(1, "cedar-cove");
+    assert_eq!((t.phase(), t.course()), ("race", "sunny-side-up"));
+    t.finish(1, tick(t.now));
+    t.finish(2, tick(t.now));
+    t.wait(33);
+    assert_eq!(t.points(), [2, 2]);
+    t.switch(1, "cedar-cove");
+    assert_eq!((t.phase(), t.course()), ("lobby", "sunny-side-up"));
+
+    // One that stops just after leaves nobody waiting for a race that can't start.
+    let mut t = Table::race(2);
+    t.switch(1, "cedar-cove");
+    t.room.close();
+    t.wait(33);
+    assert_eq!(
+        (t.phase(), t.room.over(t.now)),
+        ("lobby", Some(Why::Restart))
+    );
+}
+
+#[test]
+fn a_switch_to_the_same_course_starts_it_over() {
+    let mut t = Table::race(2);
+    t.wait(30_000);
+    let (world, load) = (t.room.world, t.room.load);
+    t.switch(1, "sunny-side-up");
+    assert_eq!((t.phase(), t.room.world), ("loading", world + 1));
+    // There is nothing new to load.
+    assert_eq!(t.room.load, load);
+    t.wait(33);
+    assert_eq!(t.phase(), "race");
+    assert_eq!(t.view()["race"]["start"], tick(t.now + COUNTDOWN));
+
+    // While it loads there is nothing to start over, and other laps cost nobody their time.
+    let mut t = Table::with(2);
+    t.start(1);
+    let (world, until) = (t.room.world, t.now + LOADING);
+    t.wait(1000);
+    let laps = Setup {
+        laps: 5,
+        ..t.room.setup.clone()
+    };
+    t.say(1, Say::Switch { world, setup: laps });
+    assert_eq!(t.room.world, world);
+    t.wait(until - t.now);
+    assert_eq!((t.phase(), &t.view()["race"]["laps"]), ("race", &5.into()));
+}
+
+#[test]
+fn more_is_passed_on_and_loaded_like_a_course() {
+    let mut t = Table::with(2);
+    t.load(1);
+    t.load(2);
+    let (world, load) = (t.room.world, t.room.load);
+    let plain = t.room.setup.clone();
+    let night = Setup {
+        more: "night".into(),
+        ..plain.clone()
+    };
+    t.say(1, Say::Setup(night));
+    assert_eq!(t.view()["setup"]["more"], "night");
+    assert_eq!((t.room.world, t.room.load), (world + 1, load + 1));
+    assert_eq!(t.view()["players"][1]["loaded"], false);
+    t.start(1);
+    t.wait(LOADING + 100);
+    assert_eq!(t.view()["race"]["more"], "night");
+
+    // A host on an old page knows of no nights, so there is none.
+    let mut t = Table::raced(2);
+    t.room.setup.more = "night".into();
+    t.say(1, Say::Setup(plain));
+    assert_eq!(t.view()["setup"]["more"], "");
+}
+
+#[test]
+fn an_item_goes_to_everybody_else_in_the_race() {
+    let mut t = Table::with(2);
+    let items = |t: &Table| {
+        let items = t.heard.iter().filter(|(_, m)| m["t"] == "item");
+        items.map(|(_, m)| m.clone()).collect::<Vec<_>>()
+    };
+    t.item(1);
+    t.start(1);
+    t.item(1);
+    assert!(items(&t).is_empty(), "there is no race yet");
+
+    let mut t = Table::race(3);
+    t.join(4).unwrap();
+    t.wait(1000);
+    t.item(2);
+    let now = tick(t.now);
+    let said = serde_json::json!({"t": "item", "now": now, "seat": 1, "body": "splat"});
+    assert_eq!((items(&t), &t.others[..]), (vec![said], &[2][..]));
+    // Not from a late friend, nor from the race before.
+    t.item(4);
+    let world = t.room.world;
+    t.switch(1, "cedar-cove");
+    t.wait(LOADING + 100);
+    assert_eq!(t.phase(), "race");
+    t.say(
+        2,
+        Say::Item {
+            world,
+            body: "late".into(),
+        },
+    );
+    assert_eq!(items(&t).len(), 1);
+    t.item(4);
+    assert_eq!(items(&t).len(), 2, "now they are riding too");
+}
+
+#[test]
+fn a_round_trip_is_timed_once_and_never_over_a_nap() {
+    let mut t = Table::with(2);
+    let mut sent = 0_u16;
+    let mut send = |t: &mut Table| {
+        t.wait(33);
+        t.at(1, tick(t.now));
+        assert!(t.room.packet(t.now, 2).is_some());
+        sent = sent.wrapping_add(1);
+        sent
+    };
+    // Far enough for the numbers to go round.
+    for _ in 0..70_000 {
+        let number = send(&mut t);
+        assert_eq!(t.room.moved(t.now + 20, 2, 1, number, &[]), Some(20));
+        t.heard.clear();
+    }
+    let first = send(&mut t);
+    let second = send(&mut t);
+    let ack = |t: &mut Table, number| t.room.moved(t.now, 2, 1, number, &[]);
+    t.wait(100);
+    assert_eq!(ack(&mut t, second), Some(100));
+    assert_eq!(ack(&mut t, second), None);
+    assert_eq!(ack(&mut t, first), None);
+
+    // What was sent before a nap, and during it, is answered at the end of it.
+    send(&mut t);
+    t.say(2, Say::Awake { on: false });
+    assert_eq!(t.room.away(), 1);
+    let last = send(&mut t);
+    t.wait(5000);
+    t.say(2, Say::Awake { on: true });
+    assert_eq!((t.room.away(), ack(&mut t, last)), (0, None));
 }

@@ -9,6 +9,8 @@ pub const MAX_MESSAGE: usize = 2048;
 pub const MAX_BODY: usize = 64;
 const MAX_KIT: usize = 1024;
 const MAX_KEEP: usize = 512;
+const MAX_MORE: usize = 256;
+const MAX_ITEM: usize = 200;
 const MAX_SLUG: usize = 32;
 const MAX_LAPS: u8 = 9;
 
@@ -26,16 +28,47 @@ pub struct Bad;
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Say {
     Hello(Hello),
-    Kit { kit: String },
+    Kit {
+        kit: String,
+    },
     Setup(Setup),
-    Ready { world: u32, on: bool },
-    Loaded { load: u32 },
-    Start { world: u32 },
+    /// Another course now, whatever is on.
+    Switch {
+        world: u32,
+        #[serde(flatten)]
+        setup: Setup,
+    },
+    Ready {
+        world: u32,
+        on: bool,
+    },
+    Loaded {
+        load: u32,
+    },
+    Start {
+        world: u32,
+    },
     Progress(Progress),
-    Finish { world: u32, tick: u32 },
-    Emote { world: u32, id: String },
-    Duck { world: u32, to: u8 },
-    Awake { on: bool },
+    Finish {
+        world: u32,
+        tick: u32,
+    },
+    Emote {
+        world: u32,
+        id: String,
+    },
+    Duck {
+        world: u32,
+        to: u8,
+    },
+    /// Something thrown, or a hit, or whatever else the browsers make of it. Never read here.
+    Item {
+        world: u32,
+        body: String,
+    },
+    Awake {
+        on: bool,
+    },
     Leave,
 }
 
@@ -55,6 +88,9 @@ pub struct Setup {
     pub course: String,
     pub laps: u8,
     pub catch_up: bool,
+    /// Whatever else the browsers agree on. Never read here, and empty from a page that doesn't know of it.
+    #[serde(default)]
+    pub more: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -72,12 +108,14 @@ impl Say {
     /// Which race, or which wait between races, this was said in. Without one it is true whenever it arrives.
     pub fn world(&self) -> Option<u32> {
         match self {
-            Say::Ready { world, .. }
+            Say::Switch { world, .. }
+            | Say::Ready { world, .. }
             | Say::Start { world }
             | Say::Progress(Progress { world, .. })
             | Say::Finish { world, .. }
             | Say::Emote { world, .. }
-            | Say::Duck { world, .. } => Some(*world),
+            | Say::Duck { world, .. }
+            | Say::Item { world, .. } => Some(*world),
             Say::Hello(_)
             | Say::Kit { .. }
             | Say::Setup(_)
@@ -118,10 +156,11 @@ pub fn say(text: &str) -> Result<Say, Bad> {
             hello.kit.len() <= MAX_KIT && hello.setup.as_ref().is_none_or(sound)
         }
         Say::Kit { kit } => kit.len() <= MAX_KIT,
-        Say::Setup(setup) => sound(setup),
+        Say::Setup(setup) | Say::Switch { setup, .. } => sound(setup),
         Say::Progress(progress) => progress.keep.len() <= MAX_KEEP && progress.at.abs() < 1e6,
         Say::Emote { id, .. } => slug(id),
         Say::Duck { to, .. } => usize::from(*to) < SEATS,
+        Say::Item { body, .. } => body.len() <= MAX_ITEM,
         Say::Ready { .. }
         | Say::Loaded { .. }
         | Say::Start { .. }
@@ -133,7 +172,11 @@ pub fn say(text: &str) -> Result<Say, Bad> {
 }
 
 fn sound(setup: &Setup) -> bool {
-    slug(&setup.course) && (1..=MAX_LAPS).contains(&setup.laps)
+    slug(&setup.course)
+        && (1..=MAX_LAPS).contains(&setup.laps)
+        // A control character takes six bytes in JSON, and `room` has a limit.
+        && setup.more.len() <= MAX_MORE
+        && !setup.more.bytes().any(|b| b.is_ascii_control())
 }
 
 fn slug(id: &str) -> bool {
@@ -258,6 +301,11 @@ pub enum Tell<'a> {
         from: u8,
         to: u8,
     },
+    Item {
+        now: u32,
+        seat: u8,
+        body: &'a str,
+    },
     Bye {
         why: Why,
     },
@@ -325,6 +373,7 @@ pub struct RaceView<'a> {
     pub course: &'a str,
     pub laps: u8,
     pub catch_up: bool,
+    pub more: &'a str,
     pub start: u32,
     pub last_lap: Option<u32>,
     pub ends: Option<u32>,
