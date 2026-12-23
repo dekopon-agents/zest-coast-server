@@ -355,6 +355,28 @@ fn a_dropped_player_comes_back_to_the_same_race() {
 }
 
 #[test]
+fn nobody_takes_the_seat_of_a_rider_who_left_the_race() {
+    let mut t = Table::race(2);
+    t.say(2, Say::Leave);
+    t.join(3).unwrap();
+    assert_eq!(t.to(3, "welcome").unwrap()["seat"], 2);
+
+    // With no other seat left they wait for the race to end, and then the one who left makes way.
+    let mut t = Table::race(8);
+    t.say(2, Say::Leave);
+    assert_eq!(t.join(9), Err(Why::Full));
+    t.wait(40_000);
+    for conn in [1, 3, 4, 5, 6, 7, 8] {
+        t.finish(conn, tick(t.now));
+    }
+    t.wait(33);
+    t.join(9).unwrap();
+    assert_eq!(t.to(9, "welcome").unwrap()["seat"], 1);
+    let riders = t.view()["race"]["riders"].as_array().unwrap();
+    assert!(riders.iter().all(|r| r["seat"] != 1));
+}
+
+#[test]
 fn the_newest_of_two_tabs_wins_and_the_older_can_do_nothing() {
     let mut t = Table::with(2);
     t.back(11, 1);
@@ -606,10 +628,13 @@ fn a_restart_lets_a_race_finish_and_starts_no_more() {
     t.finish(1, tick(t.now));
     t.finish(2, tick(t.now));
     t.wait(33);
+    // Long enough to see how it went.
     assert_eq!(
         (t.view()["race"]["over"].as_bool(), t.room.over(t.now)),
-        (Some(true), Some(Why::Restart))
+        (Some(true), None)
     );
+    t.wait(AGAIN);
+    assert_eq!(t.room.over(t.now), Some(Why::Restart));
 
     // Nor does it wait for a race that everybody has left.
     let mut t = Table::race(2);

@@ -80,7 +80,7 @@ Beyond 30 at once or 5 a second the server reads them more slowly, and everythin
   - `riders`, front of the grid first: `seat`, `name`, `finish` (tick or `null`), `place` (`null` until certain), `points`.
 - `closing`: the server is about to restart. This race can finish.
 
-A finish waits up to two seconds for the others to report past it. A place, once given, never changes, so a finish that arrives after that goes behind it, whatever its tick. Finishes within 3 ticks of the first one in that place share it: at 0, 3 and 5 the places are 1, 1 and 3. A seat that isn't in `riders` is a late friend riding about.
+A finish waits up to two seconds for the others to report past it. A place, once given, never changes, so a finish that arrives after that goes behind it, whatever its tick. Finishes within 3 ticks of the first one in that place share it: at 0, 3 and 5 the places are 1, 1 and 3. A seat that isn't in `riders` is a late friend riding about. Nobody new gets the seat of a rider who left, so with eight in the race a newcomer hears `full` until it is over.
 
 **`kit`**: `seat`, `kit`. **`emote`**: `now`, `seat`, `id`. **`duck`**: `now`, `from`, `to`; the browser in seat `to` puts the duck in front of its own rider. You hear your own as well.
 
