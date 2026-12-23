@@ -210,12 +210,7 @@ impl Room {
             }
             at
         } else {
-            let seat = (0..SEATS).find_map(|s| {
-                u8::try_from(s)
-                    .ok()
-                    .filter(|s| self.players.iter().all(|p| p.seat != *s))
-            });
-            let seat = seat.ok_or(Why::Full)?;
+            let seat = self.free_seat().ok_or(Why::Full)?;
             let id = self.next_id;
             self.next_id += 1;
             if self.players.is_empty() {
@@ -248,6 +243,25 @@ impl Room {
         self.empty = None;
         self.changed = true;
         Ok(())
+    }
+
+    /// A rider who left is still in the race and its results, known to every page by the seat. Nobody else sits there
+    /// while it can be helped; once the race is over the one who left makes way.
+    fn free_seat(&mut self) -> Option<u8> {
+        let free: Vec<u8> = (0..SEATS)
+            .filter_map(|s| u8::try_from(s).ok())
+            .filter(|s| self.players.iter().all(|p| p.seat != *s))
+            .collect();
+        let Some(race) = &mut self.race else {
+            return free.first().copied();
+        };
+        let ridden = |s: &u8| race.riders.iter().any(|r| r.seat == *s);
+        if let Some(clean) = free.iter().find(|s| !ridden(s)) {
+            return Some(*clean);
+        }
+        let seat = *free.first().filter(|_| race.over)?;
+        race.riders.retain(|r| r.seat != seat);
+        Some(seat)
     }
 
     fn greet(&mut self, now: Ms, at: usize, conn: Conn, away: u32) {
