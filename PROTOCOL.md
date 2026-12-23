@@ -204,6 +204,7 @@ Bytes 31 to 37 are the landing the craft is still in the water from, and 38 is h
 | 36 | i8 | rock | 1/32 |
 | 37 | u8 | leant | 1/200 |
 | 38 | i16 | travelled since the start | m |
+| 40 | u8 | cough: seconds of half power left after a missed buoy | 1/100 s |
 
 ## Versions
 
