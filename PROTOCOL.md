@@ -6,13 +6,13 @@ Each browser rides its own craft and says where it is. The server owns the room,
 
 A message from a browser is at most 2,048 bytes, and one from the server at most 4,096. A message that doesn't decode ends the connection. A message that decodes but makes no sense now, such as `start` from somebody who isn't the host, is ignored.
 
-Text and binary messages share one stream, in order. Text is never dropped, only craft are. Somebody who falls more than 64 text messages behind is disconnected, and comes back with their token to the room as it is.
+Text and binary messages share one stream, in order. Craft can be dropped, and so can an `item`. No other text ever is. Somebody who falls more than 64 text messages behind is disconnected, and comes back with their token to the room as it is.
 
 ## Worlds
 
-`world` in `room` is a count that goes up when the water under everybody changes: when the host picks another course, when a race is set on the grid, and when it is over. So a world is one race, or one wait between races.
+`world` in `room` is a count that goes up when the water under everybody changes: when the host picks another course or something else in `more`, when a race is set on the grid, and when it is over or called off. So a world is one race, or one wait between races.
 
-Whatever is only true in one world says which it was meant for, and is ignored in any other: a late tap on Start, last race's duck, a craft still on the old course. Use the `world` from the last `room` you handled. `setup`, `kit`, `loaded`, `awake` and `leave` are true whenever they arrive and carry none.
+Whatever is only true in one world says which it was meant for, and is ignored in any other: a late tap on Start, last race's duck, a craft still on the old course, a switch meant for the race before. Use the `world` from the last `room` you handled. `setup`, `kit`, `loaded`, `awake` and `leave` are true whenever they arrive and carry none.
 
 ## Coming in
 
@@ -41,7 +41,8 @@ The answer is `welcome`, then a `kit` for every other player, then `room`. Or it
 
 | `t` | With | |
 |---|---|---|
-| `setup` | `course`, `laps` (1–9), `catch_up` | Host only, between races |
+| `setup` | `course`, `laps` (1–9), `catch_up`, `more` | Host only, between races |
+| `switch` | `world`, and all of `setup` | Host only. Another course now, whatever is on. See below |
 | `kit` | `kit` | Changed clothes |
 | `loaded` | `load` | Everything in the room up to this `load` is ready to draw. Once for each `load` |
 | `ready` | `world`, `on` | Ready, or after a race Again. See below |
@@ -50,12 +51,25 @@ The answer is `welcome`, then a `kit` for every other player, then `room`. Or it
 | `finish` | `world`, `tick` | Send it before the first craft packet from after the line |
 | `emote` | `world`, `id` | |
 | `duck` | `world`, `to` | A seat |
+| `item` | `world`, `body` (any string up to 200 bytes without control characters) | Something thrown, or a hit. Riders only, during a race. See below |
 | `awake` | `on` | `false` as the tab is hidden, `true` when it is back. Also `true` about once a minute while somebody is really playing |
 | `leave` | | Gives up the seat at once. Don't send it on `pagehide`: a refresh fires that too |
 
 The first race starts when everyone awake is ready and there are at least two, or when the host says. After a race it starts when everyone awake has tapped Again, or at `again` if anybody has. If nobody has by then, nothing starts, and the next to tap gives the others 20 seconds more. Riders who are in can tap while the rest are still out. `ready` in `players` says whether a tap was heard: one that was on its way as the race ended was not. A tap that was heard still counts after the host picks another course.
 
 Every start then waits until everyone awake has loaded, for at most 20 seconds, and gives four seconds' notice of Go. None of that needs the host.
+
+`switch` is `setup` and `start` in one, and it works at any time. During a race it calls the race off. That race gets no places, no points and no results, and `race` is `null` until the next one starts. Points from earlier races stay. The room goes to `loading`, and from there it is a start like any other: answer `loaded`, and the race begins by itself. If everyone has the course already, the next `room` you hear may be the next race, with no `loading` and no `null` between, so tell races apart by `world`. Its grid takes everyone with the host's rules who hasn't been away for ten seconds, late friends included.
+
+- While a race is on, only the seat in `host` can do it, even when `anyone` is set.
+- While a race is loading, another course or `more` gives everyone the 20 seconds again. Other laps don't.
+- The course that is on already starts over, with nothing to load.
+- Two taps before the first is answered count once, because the second names a world that has gone. A switch that is still on its way as the loading ends is lost for the same reason. Show the course in `setup`, not the one that was tapped.
+- Once `closing` is set it does nothing, because no other race could start.
+
+`more` is any string up to 256 bytes without control characters, passed on unread, for whatever else the browsers agree on. Leave it out and it is empty, also when it was set before. A change to it counts as a new course: `world` and `load` go up.
+
+`item` goes to everybody else at once, unread. Each rider can send 10 at once and 4 a second after that, and the server drops the rest. They don't count toward the limit below. Before the race is on, after it is over and from a late friend they are ignored.
 
 Course and emote ids are up to 32 of `a-z`, `0-9` and `-`.
 
@@ -68,11 +82,11 @@ Beyond 30 at once or 5 a second the server reads them more slowly, and everythin
 - `world`, as above. `now`: the room's tick as this was sent.
 - `phase`: `lobby`, `loading` or `race`.
 - `host`: a seat. `anyone`: the host has been away ten seconds, so anybody may do the host's jobs.
-- `setup`, as the host sent it. `load` goes up when there is a new kit or course. Load, then answer `loaded` with that number.
+- `setup`, as the host sent it, always with `more`. `load` goes up when there is a new kit, course or `more`. Load, then answer `loaded` with that number.
 - `again`: the tick when the votes for another race are counted without the rest, or `null`.
 - `players`: `seat`, `name`, `rules`, `ready`, `loaded`, `away` (gone or hidden), `points` for the evening.
 - `race`: the race that is on, or the last one, or `null`.
-  - `race`: its number in this room. Pay a player's points once for each room code and race number, however often the results arrive. `course`, `laps` and `catch_up` are settled when it starts.
+  - `race`: its number in this room. Pay a player's points once for each room code and race number, however often the results arrive. A race that was called off leaves a gap in the numbers. `course`, `laps`, `catch_up` and `more` are settled when it starts.
   - `start`: Go. The race clock is `tick - start`: negative in the countdown and zero at Go, on every screen. Waves run on the room's ticks.
   - `last_lap`: the tick the last-lap surprise begins, about a second ahead, or `null`. If it has already passed when you hear of it, change the course at once.
   - `ends`: the tick when everybody still out is placed by distance, or `null` until somebody finishes.
@@ -83,6 +97,8 @@ Beyond 30 at once or 5 a second the server reads them more slowly, and everythin
 A finish waits up to two seconds for the others to report past it. A place, once given, never changes, so a finish that arrives after that goes behind it, whatever its tick. Finishes within 3 ticks of the first one in that place share it: at 0, 3 and 5 the places are 1, 1 and 3. A seat that isn't in `riders` is a late friend riding about. Nobody new gets the seat of a rider who left, so with eight in the race a newcomer hears `full` until it is over.
 
 **`kit`**: `seat`, `kit`. **`emote`**: `now`, `seat`, `id`. **`duck`**: `now`, `from`, `to`; the browser in seat `to` puts the duck in front of its own rider. You hear your own as well.
+
+**`item`**: `now`, `seat` (who sent it), `body`. You don't hear your own. It belongs to the `world` of the last `room` before it. Any string may arrive, so check it, and ignore one from a seat you aren't drawing, or from before your first `room`. One sent while you were reconnecting never comes, so whatever has to last belongs in a craft's body. Somebody with 32 text messages still waiting is sent no items until they catch up.
 
 **`bye`** is the last message on a connection.
 
@@ -188,6 +204,7 @@ Bytes 31 to 37 are the landing the craft is still in the water from, and 38 is h
 | 36 | i8 | rock | 1/32 |
 | 37 | u8 | leant | 1/200 |
 | 38 | i16 | travelled since the start | m |
+| 40 | u8 | cough: seconds of half power left after a missed buoy | 1/100 s |
 
 ## Versions
 
@@ -195,14 +212,14 @@ Three numbers, and they move apart:
 
 - **`v`, the protocol.** What this page describes. The server speaks this one and, once there is a second, the one before. `GET /status` lists them in `protocols`. The server ships first.
 - **`rules`, the game.** Goes up whenever two pages would disagree about a craft, a course or a body. Only players whose number equals the host's are on the grid, and craft pass only between equal numbers. The higher number wins: a page that sees a higher one in `players`, while no race is on, reloads. Once per number, remembered in session storage, or a made-up number could reload everybody for ever.
-- **The server's own version.** Nobody needs it but the operator.
+- **The server's own version.** Nobody needs it but the operator. `switch`, `item` and `more` came with 0.2.0; an older one hangs up on the first two. It is new enough if `setup` in `room` has a `more`.
 
 ## Asking whether the server is up
 
 `GET /healthz` answers `ok`. `GET /status` answers
 
 ```json
-{"server":"0.1.0","protocols":[1],"open":true,"rooms":3,"most_rooms":12,"players":17}
+{"server":"0.2.0","protocols":[1],"open":true,"rooms":3,"most_rooms":12,"players":17}
 ```
 
 Both can be fetched from the game's page.

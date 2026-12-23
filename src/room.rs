@@ -39,6 +39,8 @@ const FRESH: Ms = 500;
 /// Packets on their way to one player before the rest wait, about two thirds of a second. Every hop to a phone has a
 /// buffer, and only the phone knows what has come out at the end.
 const IN_FLIGHT: u16 = 20;
+/// Room for the packets in flight. A power of two, so that it still fits when the numbers wrap.
+const SENT_AT: usize = 32;
 
 pub fn tick(at: Ms) -> u32 {
     u32::try_from(at * u64::from(TICKS_PER_SECOND) / 1000).unwrap_or(u32::MAX)
@@ -48,6 +50,8 @@ pub fn tick(at: Ms) -> u32 {
 pub enum Out {
     One(Conn, String),
     All(String),
+    /// Everybody but this one. Worth nothing late, so it is left out for somebody who is behind.
+    Others(Conn, String),
     /// The last word on a socket.
     Bye(Conn, Why),
 }
@@ -70,6 +74,8 @@ struct Player {
     craft: Option<(Ms, Craft)>,
     sent: u16,
     acked: u16,
+    /// When each packet in flight was sent, by the end of its number. None for one that wouldn't be answered at once.
+    sent_at: [Option<Ms>; SENT_AT],
 }
 
 impl Player {
@@ -203,6 +209,7 @@ impl Room {
             player.rules = hello.rules;
             (player.dropped, player.away) = (None, None);
             (player.loaded, player.sent, player.acked) = (0, 0, 0);
+            player.sent_at = [None; SENT_AT];
             player.craft = None;
             if player.kit != hello.kit {
                 player.kit = hello.kit;
@@ -232,6 +239,7 @@ impl Room {
                 craft: None,
                 sent: 0,
                 acked: 0,
+                sent_at: [None; SENT_AT],
             });
             self.players.len() - 1
         };
@@ -351,15 +359,11 @@ impl Room {
                 }
             }
             Say::Setup(setup) => {
-                if self.may_lead(at) && self.phase == Phase::Lobby && self.setup != setup {
-                    if self.setup.course != setup.course {
-                        self.load += 1;
-                        self.new_world();
-                    }
-                    self.setup = setup;
-                    self.changed = true;
+                if self.may_lead(at) && self.phase == Phase::Lobby {
+                    self.set_up(setup);
                 }
             }
+            Say::Switch { setup, .. } => self.switch(now, at, setup),
             Say::Ready { on, .. } => {
                 self.changed |= player.ready != on;
                 player.ready = on;
@@ -395,8 +399,13 @@ impl Room {
                 }
                 .text(),
             )),
+            Say::Item { body, .. } => self.item(now, at, conn, &body),
             Say::Awake { on } => {
                 self.changed |= player.away.is_some() == on;
+                if !on {
+                    // Answered on waking, these would say how long the nap was.
+                    player.sent_at = [None; SENT_AT];
+                }
                 player.away = if on { None } else { player.away.or(Some(now)) };
             }
             Say::Leave => {
@@ -406,13 +415,82 @@ impl Room {
         }
     }
 
-    /// Where a player's own craft is. Anything else in the packet isn't theirs to say.
-    pub fn moved(&mut self, now: Ms, conn: Conn, world: u8, ack: u16, crafts: &[Craft]) {
-        let here = world == low(self.world);
-        let Some(player) = self.players.iter_mut().find(|p| p.conn == Some(conn)) else {
-            return;
+    /// Take on what the host wants next, and say whether there is anything new to load. What is in `more` is for the
+    /// browsers to know, so any change to it might be.
+    fn set_up(&mut self, setup: Setup) -> bool {
+        let fresh = self.setup.course != setup.course || self.setup.more != setup.more;
+        if fresh {
+            self.load += 1;
+            for player in &mut self.players {
+                player.sent_at = [None; SENT_AT];
+            }
+            self.new_world();
+        }
+        self.changed |= self.setup != setup;
+        self.setup = setup;
+        fresh
+    }
+
+    /// Another course, and a race on it as soon as everyone has loaded. A race that is on is called off: no places, no
+    /// points, as if it had never started.
+    fn switch(&mut self, now: Ms, at: usize, setup: Setup) {
+        let racing = self.phase == Phase::Race;
+        let may = if racing {
+            self.players[at].id == self.host
+        } else {
+            self.may_lead(at)
         };
+        // A server that is stopping would call this race off and could start no other.
+        if !may || self.closing {
+            return;
+        }
+        let fresh = self.set_up(setup);
+        if racing {
+            self.race = None;
+            if !fresh {
+                self.new_world();
+            }
+        }
+        if racing || fresh {
+            // From the start again, so that everyone has the whole time to load this one.
+            self.phase = Phase::Lobby;
+        }
+        self.line_up(now);
+    }
+
+    /// Straight on to everybody else. A late friend riding about has nothing to throw.
+    fn item(&mut self, now: Ms, at: usize, conn: Conn, body: &str) {
+        let Player { id, seat, .. } = self.players[at];
+        let race = self.race.as_ref().filter(|race| !race.over);
+        if race.is_some_and(|race| race.riders.iter().any(|r| r.id == id)) {
+            let now = tick(now);
+            self.out
+                .push(Out::Others(conn, Tell::Item { now, seat, body }.text()));
+        }
+    }
+
+    /// How many are gone or hidden, their seats kept.
+    pub fn away(&self) -> usize {
+        self.players.iter().filter(|p| p.away.is_some()).count()
+    }
+
+    /// Where a player's own craft is. Anything else in the packet isn't theirs to say. Gives back how long ago the
+    /// packet was sent that this is the first to acknowledge.
+    pub fn moved(
+        &mut self,
+        now: Ms,
+        conn: Conn,
+        world: u8,
+        ack: u16,
+        crafts: &[Craft],
+    ) -> Option<Ms> {
+        let here = world == low(self.world);
+        let player = self.players.iter_mut().find(|p| p.conn == Some(conn))?;
+        let mut trip = None;
         if player.sent.wrapping_sub(ack) <= player.sent.wrapping_sub(player.acked) {
+            if ack != player.acked {
+                trip = player.sent_at[slot(ack)].map(|at| now.saturating_sub(at));
+            }
             player.acked = ack;
         }
         for craft in crafts
@@ -423,6 +501,7 @@ impl Room {
                 player.craft = Some((now, *craft));
             }
         }
+        trip
     }
 
     /// The others, for one player, unless there is nothing new or too much is already on its way.
@@ -446,7 +525,11 @@ impl Room {
             return None;
         }
         let packet = state(low(self.world), number, crafts.into_iter());
-        self.players[at].sent = number;
+        let me = &mut self.players[at];
+        me.sent = number;
+        // A page that is hidden, or still loading, answers when it is done with that.
+        let answers = me.away.is_none() && me.loaded >= self.load;
+        me.sent_at[slot(number)] = answers.then_some(now);
         Some(packet)
     }
 
@@ -481,11 +564,17 @@ impl Room {
                 }
             }
             Phase::Loading { load, until } => {
-                let waiting = self
+                let (mut here, mut loaded) = (0, 0);
+                for player in self
                     .players
                     .iter()
-                    .any(|p| p.away.is_none() && self.rides(p) && p.loaded < load);
-                if !waiting || now >= until {
+                    .filter(|p| p.away.is_none() && self.rides(p))
+                {
+                    here += 1;
+                    loaded += usize::from(player.loaded >= load);
+                }
+                // With nobody looking there is nobody to say so, and it waits.
+                if (here > 0 && loaded == here) || now >= until {
                     self.go(now);
                 }
             }
@@ -755,6 +844,7 @@ impl Room {
                 course: &race.setup.course,
                 laps: race.setup.laps,
                 catch_up: race.setup.catch_up,
+                more: &race.setup.more,
                 start: tick(race.start),
                 last_lap: race.last_lap,
                 ends: race.ends.map(tick),
@@ -777,6 +867,10 @@ impl Room {
 
 fn low(world: u32) -> u8 {
     world.to_le_bytes()[0]
+}
+
+fn slot(number: u16) -> usize {
+    usize::from(number) % SENT_AT
 }
 
 fn distance(rider: &Rider) -> f64 {

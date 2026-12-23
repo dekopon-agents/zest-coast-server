@@ -1,6 +1,6 @@
 [package]
 name = "zest-coast-server"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.98.1"
 description = "Rooms for up to eight friends racing in Zest Coast"

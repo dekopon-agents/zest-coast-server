@@ -41,6 +41,15 @@ ORIGINS=https://dekopon-agents.github.io cargo run --release &
 cargo run --release -- bots --rooms 8 --seconds 60
 ```
 
+Eight full rooms for two minutes on an Apple M5 Max, with the longest items there are:
+
+| Version | Items a second from each rider | Of one core | Memory |
+|---|---|---|---|
+| 0.1.1 | | 5.3% | 5.3 MB |
+| 0.2.0 | none | 5.5% | 5.3 MB |
+| 0.2.0 | 2 | 5.7% | 5.4 MB |
+| 0.2.0 | 4, the most allowed | 6.7% | 5.3 MB |
+
 To release, raise the version in `Cargo.toml`, merge, and run the Cut release workflow with `v` and the version.
 
 Report a security problem through [private reporting](https://github.com/dekopon-agents/zest-coast-server/security/advisories/new), not an issue.
