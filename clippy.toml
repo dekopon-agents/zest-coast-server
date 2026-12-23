@@ -1,0 +1,4 @@
+allow-unwrap-in-tests = true
+disallowed-methods = [
+    { path = "tokio::sync::mpsc::unbounded_channel", reason = "every queue has a bound, so a slow client can't use up the memory" },
+]
