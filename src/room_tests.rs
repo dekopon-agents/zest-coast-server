@@ -687,10 +687,15 @@ fn again_starts_when_all_have_tapped_or_after_twenty_seconds() {
     t.wait(200);
     assert_ne!(t.phase(), "lobby");
 
-    let mut t = Table::raced(3);
-    for conn in 1..=3 {
-        t.ready(conn);
-    }
+    // The first one in taps while the other is still out.
+    let mut t = Table::race(2);
+    t.wait(40_000);
+    t.finish(1, tick(t.now));
+    t.ready(1);
+    t.finish(2, tick(t.now));
+    t.wait(33);
+    assert_eq!(t.phase(), "lobby");
+    t.ready(2);
     t.wait(33);
     assert_ne!(t.phase(), "lobby");
 

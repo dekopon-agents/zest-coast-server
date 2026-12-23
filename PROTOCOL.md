@@ -53,7 +53,7 @@ The answer is `welcome`, then a `kit` for every other player, then `room`. Or it
 | `awake` | `on` | `false` as the tab is hidden, `true` when it is back. Also `true` about once a minute while somebody is really playing |
 | `leave` | | Gives up the seat at once. Don't send it on `pagehide`: a refresh fires that too |
 
-The first race starts when everyone awake is ready and there are at least two, or when the host says. After a race it starts when everyone awake has tapped Again, or at `again` if anybody has. If nobody has by then, nothing starts, and the next to tap gives the others 20 seconds more. A tap while a race is still on doesn't count for the next one: wait until it is over.
+The first race starts when everyone awake is ready and there are at least two, or when the host says. After a race it starts when everyone awake has tapped Again, or at `again` if anybody has. If nobody has by then, nothing starts, and the next to tap gives the others 20 seconds more. Riders who are in can tap while the rest are still out. `ready` in `players` says whether a tap was heard: one that was on its way as the race ended was not.
 
 Every start then waits until everyone awake has loaded, for at most 20 seconds, and gives four seconds' notice of Go. None of that needs the host.
 
