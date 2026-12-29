@@ -15,10 +15,15 @@ ORIGINS=http://localhost cargo run
 | Setting | Default | |
 |---|---|---|
 | `ORIGINS` | `https://dekopon-agents.github.io` | Pages allowed in, separated by commas. `http://localhost` allows any port |
-| `LISTEN` | `0.0.0.0:8080` | `/play`, `/healthz` and `/status` |
+| `LISTEN` | `0.0.0.0:8080` | `/play`, `/voice`, `/healthz` and `/status` |
 | `METRICS_LISTEN` | `0.0.0.0:9090` | `/metrics`, on its own port so that the public one doesn't show it |
+| `VOICE` | `off` | `on` lets players talk to each other |
+| `STUN_URLS`, `TURN_URLS` | | For voice: where browsers find their address, and a relay. Lists separated by commas |
+| `TURN_SECRET` | | The relay's `static-auth-secret`. Needed with `TURN_URLS`. Never sent to anybody |
 
-Put it behind something that does the encryption. It holds 12 rooms and 54 sockets that aren't in one. On SIGTERM it opens no rooms and starts no races, gives the races that are on five minutes to finish, and exits, so allow it 320 seconds.
+Voice needs coturn beside it. [deploy/](deploy/README.md) sets that up on a Raspberry Pi.
+
+Put it behind something that does the encryption. It holds 12 rooms and 54 sockets that aren't in one, and with voice 16 more. On SIGTERM it opens no rooms and starts no races, gives the races that are on five minutes to finish, and exits, so allow it 320 seconds.
 
 The image is `ghcr.io/dekopon-agents/zest-coast-server`, for arm64 and amd64. It runs as user 65532 and needs no disk. Each release names the digest, and `gh attestation verify` says where it came from.
 
@@ -32,6 +37,7 @@ The image is `ghcr.io/dekopon-agents/zest-coast-server`, for arm64 and amd64. It
 |---|---|
 | `src/protocol.rs` | What goes over the wire, and what is refused |
 | `src/room.rs` | The rules of a room. No sockets, and it is told the time, so tests move the clock |
+| `src/voice.rs` | Who can be heard in a room, the notes between their browsers, and passwords for the relay |
 | `src/server.rs` | Sockets, tasks, limits, stopping |
 | `src/bots.rs` | Riders for load tests |
 

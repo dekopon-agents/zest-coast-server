@@ -18,10 +18,14 @@ struct House {
 }
 
 async fn house() -> House {
+    house_with(None).await
+}
+
+async fn house_with(voice: Option<Ice>) -> House {
     let listener = async || TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (public, metrics) = (listener().await, listener().await);
     let port = public.local_addr().unwrap().port();
-    let app = App::new(&format!("{PAGE},http://localhost"));
+    let app = App::new(&format!("{PAGE},http://localhost"), voice);
     let (stop, stopped) = oneshot::channel::<()>();
     let served = tokio::spawn(serve(Arc::clone(&app), public, metrics, async {
         stopped.await.unwrap()
@@ -38,7 +42,11 @@ struct Guest(WebSocketStream<MaybeTlsStream<TcpStream>>);
 
 impl House {
     async fn knock(&self, origin: Option<&str>) -> Result<Guest, Error> {
-        let mut request = format!("ws://127.0.0.1:{}/play", self.port)
+        self.knock_at("play", origin).await
+    }
+
+    async fn knock_at(&self, door: &str, origin: Option<&str>) -> Result<Guest, Error> {
+        let mut request = format!("ws://127.0.0.1:{}/{door}", self.port)
             .into_client_request()
             .unwrap();
         if let Some(origin) = origin {
@@ -54,6 +62,16 @@ impl House {
     async fn enter(&self, room: Option<&str>, token: Option<&str>) -> (Guest, Value) {
         let mut guest = self.knock(Some(PAGE)).await.unwrap();
         guest.say(json!({"t": "hello", "v": 1, "rules": 1, "name": "Deke", "kit": "{}", "room": room, "token": token, "setup": {"course": "x", "laps": 2, "catch_up": true}})).await;
+        let first = guest.hear(|_| true).await;
+        (guest, first)
+    }
+
+    /// Into voice chat with what `welcome` said, and the first answer.
+    async fn speak(&self, code: &Value, token: &Value) -> (Guest, Value) {
+        let mut guest = self.knock_at("voice", Some(PAGE)).await.unwrap();
+        guest
+            .say(json!({"t": "hello", "v": 1, "room": code, "token": token}))
+            .await;
         let first = guest.hear(|_| true).await;
         (guest, first)
     }
@@ -274,6 +292,7 @@ async fn a_room_comes_off_the_list_even_if_it_panics() {
         let listed = Listed {
             app: Arc::clone(&house.app),
             code: code.clone(),
+            board: Arc::default(),
         };
         async move {
             let _listed = listed;
@@ -401,4 +420,188 @@ fn a_food_fight_never_costs_anybody_their_connection() {
     room.hear(0, 1, Say::Emote { world: 2, id });
     deliver(&mut room, &mut outboxes, 0, &stats);
     assert_eq!((friend.words.len(), outboxes.len()), (BEHIND + 1, 2));
+}
+
+async fn talkative() -> House {
+    let ice = Ice::new("stun:x", "turn:x", "north-wind").unwrap();
+    house_with(Some(ice)).await
+}
+
+fn voices(count: usize) -> impl Fn(&Value) -> bool {
+    move |m| m["voices"].as_array().is_some_and(|v| v.len() == count)
+}
+
+#[tokio::test]
+async fn voice_is_shut_unless_asked_for_and_only_to_our_own_pages() {
+    let quiet = house().await;
+    match quiet.knock_at("voice", Some(PAGE)).await {
+        Err(Error::Http(answer)) => assert_eq!(answer.status(), 404),
+        other => panic!("got {:?}", other.is_ok()),
+    }
+    assert!(quiet.get("/status", PAGE).await.contains("\"voice\":false"));
+    let house = talkative().await;
+    match house.knock_at("voice", Some("https://example.com")).await {
+        Err(Error::Http(answer)) => assert_eq!(answer.status(), 403),
+        other => panic!("got {:?}", other.is_ok()),
+    }
+    assert!(house.get("/status", PAGE).await.contains("\"voice\":true"));
+}
+
+#[tokio::test]
+async fn only_somebody_with_a_seat_can_speak() {
+    let house = talkative().await;
+    let (_host, welcome) = house.enter(None, None).await;
+    let (code, token) = (&welcome["code"], &welcome["token"]);
+    let refused = async |code: &Value, token: &Value, why: &str| {
+        let began = Instant::now();
+        let (guest, answer) = house.speak(code, token).await;
+        assert_eq!(answer, json!({"t": "bye", "why": why}));
+        assert!(began.elapsed() >= WRONG_CODE);
+        guest.wait_for_the_end().await;
+    };
+    let (made_up, empty, nowhere) = (json!("0".repeat(32)), json!(""), json!("AAAAAA"));
+    tokio::join!(
+        refused(code, &made_up, "no_seat"),
+        refused(code, &empty, "no_seat"),
+        refused(&nowhere, token, "no_room"),
+    );
+    let (_voice, answer) = house.speak(code, token).await;
+    assert_eq!(
+        (&answer["t"], &answer["seat"]),
+        (&"welcome".into(), &0.into())
+    );
+    assert_ne!(answer["id"], *token, "everybody hears the id");
+    assert_eq!(answer["ice"][1]["urls"], json!(["turn:x"]));
+    assert!(!answer.to_string().contains("north-wind"));
+    assert_eq!(
+        house.app.voice_strangers.available_permits(),
+        VOICE_STRANGERS,
+        "a voice must not cost a stranger's place"
+    );
+}
+
+#[tokio::test]
+async fn two_voices_find_each_other_and_neither_can_pass_for_somebody_else() {
+    let house = talkative().await;
+    let (_host, mine) = house.enter(None, None).await;
+    let code = mine["code"].as_str().unwrap();
+    let (mut friend, theirs) = house.enter(Some(code), None).await;
+    let (mut a, me) = house.speak(&mine["code"], &mine["token"]).await;
+    let (mut b, them) = house.speak(&theirs["code"], &theirs["token"]).await;
+    let here = a.hear(voices(2)).await;
+    assert_eq!(
+        here["voices"],
+        json!([{"id": me["id"], "seat": 0}, {"id": them["id"], "seat": 1}])
+    );
+    b.hear(voices(2)).await;
+
+    a.say(json!({"t": "signal", "to": them["id"], "body": "hi", "from": them["id"], "seat": 5}))
+        .await;
+    assert_eq!(
+        b.hear(|_| true).await,
+        json!({"t": "signal", "from": me["id"], "seat": 0, "body": "hi"})
+    );
+
+    // With nothing new to say, the list still comes, so that a page can tell a dead line from a quiet one.
+    let began = Instant::now();
+    a.hear(voices(2)).await;
+    assert!(began.elapsed() <= voice::REMIND + Duration::from_secs(1));
+
+    // Back on a new socket: another id, and the old one means nobody.
+    let (mut c, again) = house.speak(&theirs["code"], &theirs["token"]).await;
+    assert_ne!(again["id"], them["id"]);
+    assert_eq!(b.hear(|m| m["t"] == "bye").await["why"], "elsewhere");
+    b.wait_for_the_end().await;
+    for (to, body) in [(&them, "late"), (&again, "new")] {
+        a.say(json!({"t": "signal", "to": to["id"], "body": body}))
+            .await;
+    }
+    assert_eq!(c.hear(|m| m["t"] == "signal").await["body"], "new");
+
+    // Who gives up the seat gives up the voice.
+    a.hear(|m| voices(2)(m) && m["voices"][1]["id"] == again["id"])
+        .await;
+    friend.say(json!({"t": "leave"})).await;
+    assert_eq!(c.hear(|m| m["t"] == "bye").await["why"], "left");
+    a.hear(voices(1)).await;
+}
+
+#[tokio::test]
+async fn a_flood_of_notes_holds_up_no_craft_and_a_voice_and_a_ride_end_apart() {
+    let house = talkative().await;
+    let (mut host, mine) = house.enter(None, None).await;
+    let (mut friend, theirs) = house.enter(mine["code"].as_str(), None).await;
+    let (mut a, _) = house.speak(&mine["code"], &mine["token"]).await;
+    let (mut b, them) = house.speak(&theirs["code"], &theirs["token"]).await;
+    a.hear(voices(2)).await;
+
+    let began = Instant::now();
+    let most = SIGNALS.0 as usize + 10;
+    let ask = async {
+        let mut slowest = Duration::ZERO;
+        while began.elapsed() < Duration::from_millis(900) {
+            let asked = Instant::now();
+            host.0
+                .send(Sent::binary([1, 1, 2, 3, 4, 5, 6, 7, 8].to_vec()))
+                .await
+                .unwrap();
+            while !matches!(host.0.next().await.unwrap().unwrap(), Sent::Binary(b) if b[0] == 1) {}
+            slowest = slowest.max(asked.elapsed());
+            sleep(Duration::from_millis(30)).await;
+        }
+        slowest
+    };
+    let flood = async {
+        for number in 0..most {
+            let body = format!("{number} {}", "x".repeat(8000));
+            a.say(json!({"t": "signal", "to": them["id"], "body": body}))
+                .await;
+        }
+    };
+    let read = async {
+        for number in 0..most {
+            let note = b.hear(|m| m["t"] == "signal").await;
+            assert!(
+                note["body"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(&format!("{number} "))
+            );
+        }
+        began.elapsed()
+    };
+    let (slowest, (), took) = tokio::join!(ask, flood, read);
+    assert!(slowest < Duration::from_millis(500), "waited {slowest:?}");
+    // Every one arrives, in order, and those past the first hundred no faster than allowed.
+    assert!(took >= Duration::from_millis(800), "all in {took:?}");
+
+    // The ride's line drops and the voice goes on. A voice says nonsense and the ride goes on.
+    friend.0.close(None).await.unwrap();
+    host.hear(|m| m["players"][1]["away"] == true).await;
+    a.say(json!({"t": "signal", "to": them["id"], "body": "still here"}))
+        .await;
+    b.hear(|m| m["body"] == "still here").await;
+    a.0.send(Sent::text("x".repeat(voice::MAX_MESSAGE + 1)))
+        .await
+        .ok();
+    a.wait_for_the_end().await;
+    b.hear(voices(1)).await;
+    host.say(json!({"t": "ready", "world": 1, "on": true}))
+        .await;
+    host.hear(|m| m["players"][0]["ready"] == true).await;
+}
+
+#[tokio::test]
+async fn a_server_that_stops_says_goodbye_to_voices_too() {
+    let mut house = talkative().await;
+    let (_host, welcome) = house.enter(None, None).await;
+    let (mut voice, _) = house.speak(&welcome["code"], &welcome["token"]).await;
+    house.stop.take().unwrap().send(()).unwrap();
+    assert_eq!(voice.hear(|m| m["t"] == "bye").await["why"], "restart");
+    voice.wait_for_the_end().await;
+    timeout(Duration::from_secs(10), &mut house.served)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
 }

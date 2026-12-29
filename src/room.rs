@@ -469,6 +469,16 @@ impl Room {
         }
     }
 
+    /// Whose token this is: the player's number, which nobody else ever gets, and the seat.
+    pub fn holder(&self, token: &str) -> Option<(u32, u8)> {
+        let player = self.players.iter().find(|p| p.token == token)?;
+        Some((player.id, player.seat))
+    }
+
+    pub fn seated(&self, id: u32) -> bool {
+        self.players.iter().any(|p| p.id == id)
+    }
+
     /// How many are gone or hidden, their seats kept.
     pub fn away(&self) -> usize {
         self.players.iter().filter(|p| p.away.is_some()).count()

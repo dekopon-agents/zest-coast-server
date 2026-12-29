@@ -26,7 +26,8 @@ stats! {
     rooms gauge "Rooms open now.",
     players gauge "Players connected now.",
     players_away gauge "Players gone or with the page hidden now, their seats kept.",
-    sockets gauge "Sockets open now, seated or not.",
+    voices gauge "Players in voice chat now.",
+    sockets gauge "Sockets open now, seated or not, for voice included.",
     rooms_opened_total counter "Rooms opened.",
     messages_in_total counter "Messages received.",
     messages_out_total counter "Messages sent.",
@@ -36,6 +37,7 @@ stats! {
     hung_up_total counter "Sockets closed for sending nonsense.",
     slow_total counter "Players dropped for not reading what they were sent.",
     items_skipped_total counter "Items not passed on to a player who was behind.",
+    signals_total counter "Notes passed on between two voices, or lost because one had gone.",
     late_beats_total counter "Room beats more than 10 ms late.",
 }
 

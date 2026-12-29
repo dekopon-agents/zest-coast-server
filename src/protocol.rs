@@ -132,16 +132,21 @@ struct Version {
     v: u32,
 }
 
+/// Whether we speak what this hello speaks. Oldest first.
+pub fn version(text: &str, spoken: &[u32]) -> Result<(), Why> {
+    let Version { v } = serde_json::from_str(text).or(Err(Why::BadMessage))?;
+    if spoken.contains(&v) {
+        Ok(())
+    } else if spoken.iter().all(|ours| v < *ours) {
+        Err(Why::OldPage)
+    } else {
+        Err(Why::OldServer)
+    }
+}
+
 /// The first message on a socket.
 pub fn hello(text: &str) -> Result<Hello, Why> {
-    let Version { v } = serde_json::from_str(text).or(Err(Why::BadMessage))?;
-    if !SPOKEN.contains(&v) {
-        return Err(if v < SPOKEN[0] {
-            Why::OldPage
-        } else {
-            Why::OldServer
-        });
-    }
+    version(text, &SPOKEN)?;
     match say(text) {
         Ok(Say::Hello(hello)) if hello.room.is_some() || hello.setup.is_some() => Ok(hello),
         _ => Err(Why::BadMessage),
@@ -176,7 +181,7 @@ fn sound(setup: &Setup) -> bool {
 }
 
 /// A control character takes six bytes in JSON, so none may come in where the length matters.
-fn plain(text: &str, most: usize) -> bool {
+pub fn plain(text: &str, most: usize) -> bool {
     text.len() <= most && !text.bytes().any(|b| b.is_ascii_control())
 }
 
@@ -325,6 +330,8 @@ pub enum Why {
     OldPage,
     OldServer,
     NoRoom,
+    /// Only for a voice: the token holds no seat.
+    NoSeat,
     Full,
     Busy,
     Elsewhere,
