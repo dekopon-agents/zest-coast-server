@@ -206,20 +206,60 @@ Bytes 31 to 37 are the landing the craft is still in the water from, and 38 is h
 | 38 | i16 | travelled since the start | m |
 | 40 | u8 | cough: seconds of half power left after a missed buoy | 1/100 s |
 
+## Voice
+
+A second WebSocket, at `/voice`, on which browsers introduce themselves to each other for WebRTC. The sound never comes to this server. It is there if `/status` says `"voice":true`. Whatever happens to it, the race goes on, and a drop of either socket leaves the other alone.
+
+Everything is text, and a message is at most 10,240 bytes. One that doesn't decode ends the connection. Within ten seconds the browser says:
+
+```json
+{"t":"hello","v":1,"room":"K7M2QX","token":"…"}
+```
+
+`v` is the number of this part alone. `room` and `token` are from `welcome` on `/play`. The answer is
+
+```json
+{"t":"welcome","v":1,"id":"5e0f…","seat":2,"ice":[{"urls":["stun:…"]},{"urls":["turn:…"],"username":"…","credential":"…"}]}
+```
+
+`id` is this voice, for as long as this socket lasts. Every new socket gets another. `ice` goes into `RTCPeerConnection` as it is, and may be empty.
+
+**`voices`**: everybody in voice chat, you included, each with `id` and `seat`. It comes whole whenever it changes, and every five seconds. Connect to every `id` that is new, and close the connection to one that has gone. With nothing for 15 seconds the line is dead.
+
+**`signal`** goes to one other voice. Send `to` (an `id`) and `body`. It arrives with `from`, `seat` and `body`; the server fills in the first two, so nobody can pass for somebody else. One for an `id` that has gone is lost. `body` is any string up to 8,192 bytes without control characters, passed on unread. The game puts JSON in it: a description, `{"type":"offer","sdp":"…"}`, or a candidate, `{"candidate":"…","sdpMid":"0",…}`. Any string may arrive, so check it.
+
+Both ends may make an offer at once. The one whose `id` sorts first is the polite one and gives way ([perfect negotiation](https://www.w3.org/TR/webrtc/#perfect-negotiation-example)).
+
+**`ice`** brings new passwords for the relay every ten minutes, because each one stops working after fifteen. Use it for connections from then on, and hand it to those you have with `setConfiguration`.
+
+Beyond 100 messages at once or 10 a second the server reads them more slowly. None are dropped. A browser with more than 64 waiting is disconnected.
+
+**`bye`** is as on `/play`. If the connection drops without one, come back with the token.
+
+| `why` | |
+|---|---|
+| `no_seat` | The token holds no seat in this room. The answer takes a second |
+| `full` | Four are in voice chat already |
+| `elsewhere` | The same player opened another voice socket |
+| `left` | The seat was given up, or kept for a minute in vain |
+| `no_room`, `restart`, `idle`, `old_page`, `old_server`, `bad_message` | As on `/play` |
+
+A voice needs a seat, not a socket on `/play`: it goes on while the seat is kept. How loud each one is, is for the browser to work out from where it draws the riders. Nothing here checks it.
+
 ## Versions
 
 Three numbers, and they move apart:
 
 - **`v`, the protocol.** What this page describes. The server speaks this one and, once there is a second, the one before. `GET /status` lists them in `protocols`. The server ships first.
 - **`rules`, the game.** Goes up whenever two pages would disagree about a craft, a course or a body. Only players whose number equals the host's are on the grid, and craft pass only between equal numbers. The higher number wins: a page that sees a higher one in `players`, while no race is on, reloads. Once per number, remembered in session storage, or a made-up number could reload everybody for ever.
-- **The server's own version.** Nobody needs it but the operator. `switch`, `item` and `more` came with 0.2.0; an older one hangs up on the first two. It is new enough if `setup` in `room` has a `more`.
+- **The server's own version.** Nobody needs it but the operator. `switch`, `item` and `more` came with 0.2.0; an older one hangs up on the first two. It is new enough if `setup` in `room` has a `more`. `/voice` came with 0.3.0, and has a `v` of its own.
 
 ## Asking whether the server is up
 
 `GET /healthz` answers `ok`. `GET /status` answers
 
 ```json
-{"server":"0.2.0","protocols":[1],"open":true,"rooms":3,"most_rooms":12,"players":17}
+{"server":"0.3.0","protocols":[1],"voice":true,"open":true,"rooms":3,"most_rooms":12,"players":17}
 ```
 
 Both can be fetched from the game's page.

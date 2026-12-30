@@ -18,15 +18,18 @@ use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
-use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
+use tokio::time::{MissedTickBehavior, interval, interval_at, sleep, timeout};
 
 use crate::protocol::{self, Craft, Frame, Hello, MAX_MESSAGE, SPOKEN, Say, Tell, Why};
 use crate::room::{Conn, Ms, Out, Room};
 use crate::stats::{Held, Stats, add};
+use crate::voice::{self, Board, Ice};
 
 const ROOMS: usize = 12;
 /// Sockets without a seat. With 8 seats in each of 12 rooms that makes 150, and strangers can't use up the seats.
 const STRANGERS: usize = 54;
+/// The same for voice, on top.
+const VOICE_STRANGERS: usize = 16;
 const BEAT: Duration = Duration::from_micros(33_333);
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
 const WRONG_CODE: Duration = Duration::from_secs(1);
@@ -42,6 +45,9 @@ const WORDS: (f64, f64) = (30.0, 5.0);
 /// Things thrown, and hits: this many at once, then so many a second. Beyond that they are thrown away. Seven others at
 /// full tilt come to 28 a second for each player, on top of 30 packets.
 const ITEMS: (f64, f64) = (10.0, 4.0);
+/// Notes between voices: enough at once to meet three others, then so many a second. None can be thrown away, so beyond
+/// that they are read no faster.
+const SIGNALS: (f64, f64) = (100.0, 10.0);
 /// Somebody with this many words still waiting gets no items: losing one is better than losing the connection.
 const BEHIND: usize = OUTBOX / 2;
 const OUTBOX: usize = 64;
@@ -64,6 +70,9 @@ pub struct App {
     /// Touched when a room opens, closes or is joined, never while it is played in.
     rooms: Mutex<HashMap<String, mpsc::Sender<In>>>,
     strangers: Arc<Semaphore>,
+    /// None when voice is off.
+    voice: Option<Ice>,
+    voice_strangers: Arc<Semaphore>,
     origins: Vec<String>,
     stage: watch::Sender<Stage>,
     conns: AtomicU64,
@@ -80,6 +89,18 @@ enum In {
     Say(Conn, Say),
     Moved(Conn, u8, u16, Vec<Craft>),
     Gone(Conn),
+    /// Whose token is this? None if it holds no seat.
+    Voice {
+        token: String,
+        answer: oneshot::Sender<Option<Place>>,
+    },
+}
+
+/// A seat, for the voice of whoever has it.
+struct Place {
+    player: u32,
+    seat: u8,
+    board: Arc<Board>,
 }
 
 /// How a room reaches one player. Dropping it closes the socket once what is in it has gone.
@@ -95,10 +116,12 @@ struct Inbox {
 }
 
 impl App {
-    pub fn new(origins: &str) -> Arc<Self> {
+    pub fn new(origins: &str, voice: Option<Ice>) -> Arc<Self> {
         Arc::new(Self {
             rooms: Mutex::default(),
             strangers: Arc::new(Semaphore::new(STRANGERS)),
+            voice,
+            voice_strangers: Arc::new(Semaphore::new(VOICE_STRANGERS)),
             origins: origins
                 .split(',')
                 .map(|o| o.trim().trim_end_matches('/').to_owned())
@@ -127,6 +150,34 @@ impl App {
             .iter()
             .any(|ours| ours == origin || any_port(ours))
             .then_some(origin)
+    }
+
+    /// A wrong code is answered slowly, so that nobody can try them all.
+    async fn find_room(&self, code: &str) -> Result<mpsc::Sender<In>, Why> {
+        let found = self.rooms().get(&code.to_ascii_uppercase()).cloned();
+        if found.is_none() {
+            sleep(WRONG_CODE).await;
+        }
+        found.ok_or(Why::NoRoom)
+    }
+
+    /// A place for somebody at the door, or why not.
+    fn admit(
+        &self,
+        headers: &HeaderMap,
+        places: &Arc<Semaphore>,
+    ) -> Result<OwnedSemaphorePermit, StatusCode> {
+        let place = if self.origin(headers).is_none() {
+            Err(StatusCode::FORBIDDEN)
+        } else {
+            Arc::clone(places)
+                .try_acquire_owned()
+                .or(Err(StatusCode::SERVICE_UNAVAILABLE))
+        };
+        if place.is_err() {
+            add(&self.stats.refused_total, 1);
+        }
+        place
     }
 
     fn open_room(self: &Arc<Self>, hello: &Hello) -> Result<mpsc::Sender<In>, Why> {
@@ -186,18 +237,22 @@ fn token() -> String {
 struct Listed {
     app: Arc<App>,
     code: String,
+    board: Arc<Board>,
 }
 
 impl Drop for Listed {
     fn drop(&mut self) {
         self.app.rooms().remove(&self.code);
+        self.board.close(Why::NoRoom);
     }
 }
 
 async fn run(app: Arc<App>, mut room: Room, code: String, mut inbox: mpsc::Receiver<In>) {
+    let board = Arc::new(Board::default());
     let listed = Listed {
         app: Arc::clone(&app),
         code,
+        board: Arc::clone(&board),
     };
     let stats = &app.stats;
     let _open = Held::new(&stats.rooms);
@@ -223,6 +278,7 @@ async fn run(app: Arc<App>, mut room: Room, code: String, mut inbox: mpsc::Recei
                 away.set(room.away() as u64);
                 if let Some(why) = if stage == Stage::Shut { Some(Why::Restart) } else { room.over(now) } {
                     deliver(&mut room, &mut outboxes, now, stats);
+                    board.close(why);
                     // Off the list first, so that nobody joins a room that is saying goodbye.
                     drop(listed);
                     let bye = Utf8Bytes::from(Tell::Bye { why }.text());
@@ -231,6 +287,7 @@ async fn run(app: Arc<App>, mut room: Room, code: String, mut inbox: mpsc::Recei
                     }
                     return;
                 }
+                board.keep(|player| room.seated(player));
                 for (conn, outbox) in &outboxes {
                     if let Some(packet) = room.packet(now, *conn) {
                         outbox.packet.send_replace(packet.into());
@@ -257,6 +314,11 @@ async fn run(app: Arc<App>, mut room: Room, code: String, mut inbox: mpsc::Recei
                 In::Gone(conn) => {
                     outboxes.remove(&conn);
                     room.dropped(since(), conn);
+                }
+                In::Voice { token, answer } => {
+                    let place = room.holder(&token).map(|(player, seat)| Place { player, seat, board: Arc::clone(&board) });
+                    // They may have hung up meanwhile.
+                    answer.send(place).ok();
                 }
             },
         }
@@ -314,13 +376,9 @@ async fn play(
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    if app.origin(&headers).is_none() {
-        add(&app.stats.refused_total, 1);
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let Ok(stranger) = Arc::clone(&app.strangers).try_acquire_owned() else {
-        add(&app.stats.refused_total, 1);
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    let stranger = match app.admit(&headers, &app.strangers) {
+        Ok(stranger) => stranger,
+        Err(status) => return status.into_response(),
     };
     upgrade
         .max_message_size(MAX_MESSAGE)
@@ -330,19 +388,25 @@ async fn play(
         .on_upgrade(move |socket| async move {
             let _open = Held::new(&app.stats.sockets);
             let (mut to, mut from) = socket.split();
-            if let Err(why) = visit(&app, stranger, &mut to, &mut from).await {
-                add(&app.stats.refused_total, 1);
-                let bye = Message::Text(Tell::Bye { why }.text().into());
-                timeout(STUCK, async { to.send(bye).await.ok() }).await.ok();
-            }
-            timeout(STUCK, to.close()).await.ok();
-            // Hanging up with packets still unread resets the connection, and the goodbye is lost with it.
-            timeout(FAREWELL, async {
-                while let Some(Ok(_)) = from.next().await {}
-            })
-            .await
-            .ok();
+            let visited = visit(&app, stranger, &mut to, &mut from).await;
+            part(&app.stats, visited, to, from).await;
         })
+}
+
+/// The end of a socket, with the reason for somebody who never got a seat.
+async fn part(stats: &Stats, visited: Result<(), Why>, mut to: To, mut from: From) {
+    if let Err(why) = visited {
+        add(&stats.refused_total, 1);
+        let bye = Message::Text(Tell::Bye { why }.text().into());
+        timeout(STUCK, async { to.send(bye).await.ok() }).await.ok();
+    }
+    timeout(STUCK, to.close()).await.ok();
+    // Hanging up with packets still unread resets the connection, and the goodbye is lost with it.
+    timeout(FAREWELL, async {
+        while let Some(Ok(_)) = from.next().await {}
+    })
+    .await
+    .ok();
 }
 
 type To = SplitSink<WebSocket, Message>;
@@ -361,14 +425,7 @@ async fn visit(
     let hello = protocol::hello(&first)?;
     let room = match &hello.room {
         None => app.open_room(&hello)?,
-        Some(code) => {
-            let found = app.rooms().get(&code.to_ascii_uppercase()).cloned();
-            let Some(room) = found else {
-                sleep(WRONG_CODE).await;
-                return Err(Why::NoRoom);
-            };
-            room
-        }
+        Some(code) => app.find_room(code).await?,
     };
     let conn = app.conns.fetch_add(1, Relaxed);
     let (words, words_in) = mpsc::channel(OUTBOX);
@@ -504,18 +561,145 @@ async fn talk(stats: &Stats, to: &mut To, mut inbox: Inbox, mut clock: mpsc::Rec
             Ok(()) = inbox.packet.changed() => Message::Binary(inbox.packet.borrow_and_update().clone()),
             _ = ping.tick() => Message::Ping(Bytes::new()),
         };
-        add(&stats.messages_out_total, 1);
-        add(
-            &stats.bytes_out_total,
-            match &message {
-                Message::Text(text) => text.len(),
-                Message::Binary(bytes) => bytes.len(),
-                Message::Ping(_) | Message::Pong(_) | Message::Close(_) => 0,
-            },
-        );
-        if !matches!(timeout(STUCK, to.send(message)).await, Ok(Ok(()))) {
+        if !put(stats, to, message).await {
             return;
         }
+    }
+}
+
+/// Whether the other end took it.
+async fn put(stats: &Stats, to: &mut To, message: Message) -> bool {
+    add(&stats.messages_out_total, 1);
+    add(
+        &stats.bytes_out_total,
+        match &message {
+            Message::Text(text) => text.len(),
+            Message::Binary(bytes) => bytes.len(),
+            Message::Ping(_) | Message::Pong(_) | Message::Close(_) => 0,
+        },
+    );
+    matches!(timeout(STUCK, to.send(message)).await, Ok(Ok(())))
+}
+
+/// A socket of its own for voice, so that connecting two browsers never holds up a craft or a finish.
+async fn voice(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if app.voice.is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let stranger = match app.admit(&headers, &app.voice_strangers) {
+        Ok(stranger) => stranger,
+        Err(status) => return status.into_response(),
+    };
+    upgrade
+        .max_message_size(voice::MAX_MESSAGE)
+        .max_frame_size(voice::MAX_MESSAGE)
+        .read_buffer_size(4096)
+        .write_buffer_size(0)
+        .on_upgrade(move |socket| async move {
+            let _open = Held::new(&app.stats.sockets);
+            let (mut to, mut from) = socket.split();
+            let visited = match &app.voice {
+                Some(ice) => speak(&app, ice, stranger, &mut to, &mut from).await,
+                None => Ok(()),
+            };
+            part(&app.stats, visited, to, from).await;
+        })
+}
+
+/// One voice from hello to goodbye. An error is for somebody who never got to speak.
+async fn speak(
+    app: &App,
+    ice: &Ice,
+    stranger: OwnedSemaphorePermit,
+    to: &mut To,
+    from: &mut From,
+) -> Result<(), Why> {
+    let Ok(Some(Ok(Message::Text(first)))) = timeout(HELLO_WITHIN, from.next()).await else {
+        return Err(Why::BadMessage);
+    };
+    let hello = voice::hello(&first)?;
+    let room = app.find_room(&hello.room).await?;
+    let (answer, asked) = oneshot::channel();
+    let ask = In::Voice {
+        token: hello.token,
+        answer,
+    };
+    room.send(ask).await.or(Err(Why::NoRoom))?;
+    let Some(Place {
+        player,
+        seat,
+        board,
+    }) = asked.await.or(Err(Why::NoRoom))?
+    else {
+        sleep(WRONG_CODE).await;
+        return Err(Why::NoSeat);
+    };
+    let id = token();
+    let (words, words_in) = mpsc::channel(voice::OUTBOX);
+    board.join(id.clone(), player, seat, words)?;
+    drop(stranger);
+    let _speaking = Held::new(&app.stats.voices);
+    tokio::select! {
+        () = overhear(&app.stats, &board, &id, from) => {}
+        () = pass_on(&app.stats, ice, &board, (&id, seat), to, words_in) => {}
+    }
+    board.leave(&id);
+    Ok(())
+}
+
+/// Until the socket closes, goes silent or says something that isn't ours.
+async fn overhear(stats: &Stats, board: &Board, id: &str, from: &mut From) {
+    let mut signals = Allowance::new(SIGNALS, Instant::now());
+    while let Ok(Some(Ok(message))) = timeout(SILENCE, from.next()).await {
+        add(&stats.messages_in_total, 1);
+        if matches!(message, Message::Close(_)) {
+            return;
+        }
+        while !signals.take(Instant::now()) {
+            sleep(Duration::from_millis(50)).await;
+        }
+        match message {
+            Message::Ping(_) | Message::Pong(_) | Message::Close(_) => {}
+            Message::Text(text) if let Ok(signal) = voice::signal(&text) => {
+                add(&stats.signals_total, 1);
+                board.relay(id, &signal);
+            }
+            Message::Text(_) | Message::Binary(_) => {
+                add(&stats.hung_up_total, 1);
+                return;
+            }
+        }
+    }
+}
+
+/// Until the board drops our outbox or the other end stops taking what it is sent.
+async fn pass_on(
+    stats: &Stats,
+    ice: &Ice,
+    board: &Board,
+    (id, seat): (&str, u8),
+    to: &mut To,
+    mut words: mpsc::Receiver<Utf8Bytes>,
+) {
+    let mut ping = interval(PING);
+    let every = |period| interval_at(tokio::time::Instant::now() + period, period);
+    let (mut renew, mut remind) = (every(voice::RENEW), every(voice::REMIND));
+    let mut message = Message::Text(ice.welcome(id, seat));
+    while put(stats, to, message).await {
+        message = tokio::select! {
+            biased;
+            word = words.recv() => match word {
+                Some(word) => Message::Text(word),
+                None => return,
+            },
+            _ = renew.tick() => Message::Text(ice.renewed(id)),
+            _ = remind.tick() => Message::Text(board.here()),
+            _ = ping.tick() => Message::Ping(Bytes::new()),
+        };
     }
 }
 
@@ -544,6 +728,7 @@ async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     let status = serde_json::json!({
         "server": env!("CARGO_PKG_VERSION"),
         "protocols": SPOKEN,
+        "voice": app.voice.is_some(),
         "open": *app.stage.borrow() == Stage::Open,
         "rooms": app.stats.rooms.load(Relaxed),
         "most_rooms": ROOMS,
@@ -568,6 +753,7 @@ pub async fn serve(
 ) -> io::Result<()> {
     let doors = Router::new()
         .route("/play", get(play))
+        .route("/voice", get(voice))
         .route("/healthz", get(healthz))
         .route("/status", get(status))
         .with_state(Arc::clone(&app));

@@ -1,6 +1,6 @@
 [package]
 name = "zest-coast-server"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.98.1"
 description = "Rooms for up to eight friends racing in Zest Coast"
@@ -11,6 +11,10 @@ publish = false
 [dependencies]
 # HTTP and WebSocket server.
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
+# Passwords for the voice relay, signed the way coturn checks them.
+base64 = "=0.22.1"
+hmac = { version = "=0.12.1", default-features = false }
+sha1 = { version = "=0.10.7", default-features = false }
 # Splits a socket so that a slow download never holds up an upload.
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink"] }
 # Room codes and tokens.
